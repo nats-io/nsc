@@ -98,7 +98,7 @@ func (p *ImportUser) Run(ctx ActionCtx) (store.Status, error) {
 			r.AddWarning("failed to parse decorated key in %#q: %v", p.file, err)
 		}
 	}
-	claim, err := jwt.DecodeUserClaims(theJWT)
+	claim, err := ctx.StoreCtx().Store.DecodeUserClaims(theJWT, "")
 	if err != nil {
 		r.AddError("failed to decode %#q: %v", p.file, err)
 		return r, err
@@ -114,7 +114,7 @@ func (p *ImportUser) Run(ctx ActionCtx) (store.Status, error) {
 	accs, _ := ctx.StoreCtx().Store.ListSubContainers(store.Accounts)
 	for _, accName := range accs {
 		accClaim, _ = ctx.StoreCtx().Store.ReadAccountClaim(accName)
-		if accClaim.Subject != acc {
+		if accClaim == nil || !accClaim.HasAccountID(acc) {
 			accClaim = nil
 		} else {
 			break
@@ -139,16 +139,7 @@ func (p *ImportUser) Run(ctx ActionCtx) (store.Status, error) {
 			return r, nil
 		}
 	}
-	sameAccount := false
-	keys := []string{accClaim.Subject}
-	keys = append(keys, accClaim.SigningKeys.Keys()...)
-	for _, key := range keys {
-		if key == claim.Issuer {
-			sameAccount = true
-			break
-		}
-	}
-	if !sameAccount {
+	if !accClaim.DidSign(claim) {
 		r.AddError("can only import user signed by exiting account. Possibly update your account")
 		return r, nil
 	}

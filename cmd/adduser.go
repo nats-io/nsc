@@ -76,6 +76,7 @@ nsc add user --name <n> --allow-pub-response=5
 
 	cmd.Flags().StringVarP(&params.userName, "name", "n", "", "name to assign the user")
 	cmd.Flags().StringVarP(&params.pkOrPath, "public-key", "k", "", "public key identifying the user")
+	cmd.Flags().StringVar(&params.algStr, "alg", "", signingAlgUsage)
 
 	cmd.Flags().BoolVarP(&params.bearer, "bearer", "", false, "no connect challenge required for user")
 
@@ -101,6 +102,7 @@ type AddUserParams struct {
 	bearer        bool
 	userName      string
 	pkOrPath      string
+	algStr        string
 	kp            nkeys.KeyPair
 }
 
@@ -191,7 +193,7 @@ func validUserSigners(ctx ActionCtx, accName string) ([]string, error) {
 	}
 	for signingKey := range ac.SigningKeys {
 		if ctx.StoreCtx().KeyStore.HasPrivateKey(signingKey) {
-			signers = append(signers, signingKey)
+			signers = append(signers, store.CanonicalKeyID(signingKey))
 		}
 	}
 	if opc.StrictSigningKeyUsage && len(ac.SigningKeys) == 0 {
@@ -259,7 +261,15 @@ func (p *AddUserParams) Validate(ctx ActionCtx) error {
 			return errors.New("invalid user key")
 		}
 	} else {
-		p.kp, err = nkeys.CreatePair(nkeys.PrefixByteUser)
+		defaultAlg := nkeys.AlgMLDSA44
+		if p.signerKP != nil {
+			defaultAlg = p.signerKP.Algorithm()
+		}
+		alg, err := parseSigningAlg(p.algStr, defaultAlg)
+		if err != nil {
+			return err
+		}
+		p.kp, err = nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, alg)
 		if err != nil {
 			return err
 		}
@@ -302,8 +312,8 @@ func checkUserForScope(ctx ActionCtx, accountName string, signerKP nkeys.KeyPair
 	if err != nil {
 		return err
 	}
-	// extract the signer public key
-	pk, err := signerKP.PublicKey()
+	// extract the signer canonical ID
+	pk, err := signerKP.ID()
 	if err != nil {
 		return err
 	}
@@ -390,7 +400,7 @@ func (p *AddUserParams) generateUserClaim(ctx ActionCtx, r *store.Report, scoped
 	uc.Name = p.userName
 	uc.SetScoped(scoped)
 
-	spk, err := p.signerKP.PublicKey()
+	spk, err := p.signerKP.ID()
 	if err != nil {
 		return nil, err
 	}

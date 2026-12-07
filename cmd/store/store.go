@@ -348,10 +348,236 @@ func (s *Store) ListEntries(name ...string) ([]string, error) {
 	return entries, nil
 }
 
+func resolvePredecessorKey(ac *jwt.AccountClaims, issuerID string) (string, bool) {
+	if ac == nil || issuerID == "" {
+		return "", false
+	}
+	for _, p := range ac.Predecessors {
+		if p.Account != issuerID {
+			continue
+		}
+		if nkeys.Algorithm(p.Account) == nkeys.AlgEd25519 {
+			return p.Account, true
+		}
+		if p.Token != "" {
+			if sc, err := jwt.DecodeSuccessionClaims(p.Token); err == nil && sc.Issuer == p.Account && sc.PublicKey != "" {
+				return sc.PublicKey, true
+			}
+		}
+	}
+	return "", false
+}
+
+func (s *Store) resolveKeyFromAccount(accountName, issuerID string) (string, bool) {
+	if s == nil || accountName == "" || issuerID == "" {
+		return "", false
+	}
+	ac, err := s.ReadAccountClaim(accountName)
+	if err != nil || ac == nil {
+		return "", false
+	}
+	if pub, ok := ac.ResolveKey(issuerID); ok {
+		return pub, true
+	}
+	return resolvePredecessorKey(ac, issuerID)
+}
+
+func (s *Store) resolveKeyFromAccounts(issuerID, accountHint string) (string, bool) {
+	if s == nil || issuerID == "" {
+		return "", false
+	}
+	if accountHint != "" {
+		if pub, ok := s.resolveKeyFromAccount(accountHint, issuerID); ok {
+			return pub, true
+		}
+	}
+	accounts, err := s.ListSubContainers(Accounts)
+	if err != nil {
+		return "", false
+	}
+	for _, name := range accounts {
+		if name == accountHint {
+			continue
+		}
+		if pub, ok := s.resolveKeyFromAccount(name, issuerID); ok {
+			return pub, true
+		}
+	}
+	return "", false
+}
+
+// ResolveIssuerKey resolves a canonical issuer ID to its full encoded NKey public key
+// using the store's operator claim, account claims (including signing keys and predecessors),
+// and local keystore as a final fallback.
+func (s *Store) ResolveIssuerKey(issuerID string, accountHint string) (string, bool) {
+	if s == nil || issuerID == "" {
+		return "", false
+	}
+	if nkeys.IsValidPublicKey(issuerID) {
+		return issuerID, true
+	}
+	if nkeys.IsValidOperatorID(issuerID) {
+		if oc, err := s.ReadOperatorClaim(); err == nil && oc != nil {
+			if pub, ok := oc.ResolveKey(issuerID); ok {
+				return pub, true
+			}
+		}
+	} else if nkeys.IsValidAccountID(issuerID) {
+		if pub, ok := s.resolveKeyFromAccounts(issuerID, accountHint); ok {
+			return pub, true
+		}
+	}
+	ks := NewKeyStore(s.GetName())
+	if pub, err := ks.GetPublicKey(issuerID); err == nil && pub != "" {
+		return pub, true
+	}
+	return "", false
+}
+
+// DecodeClaim decodes and verifies a JWT using self-verification where possible and
+// resolving post-quantum issuer public keys from the store when required.
+func (s *Store) DecodeClaim(token string, accountHint string) (jwt.Claims, error) {
+	token = strings.TrimSpace(token)
+	ut, err := jwt.ParseUnverified(token)
+	if err != nil {
+		return nil, err
+	}
+	claims, err := ut.Verify(nil)
+	if err == nil {
+		return claims, nil
+	}
+	if !errors.Is(err, jwt.ErrIssuerKeyRequired) {
+		return nil, err
+	}
+	issuer := ut.Issuer()
+	var (
+		pub string
+		ok  bool
+	)
+	if s != nil {
+		switch ut.Type() {
+		case jwt.OperatorClaim:
+			// Self-signed operator claims already verified above; check operator's own
+			// signing keys or local keystore for operator claims signed by a signing key.
+			if oc, isOp := ut.UnverifiedClaims().(*jwt.OperatorClaims); isOp {
+				pub, ok = oc.ResolveKey(issuer)
+			}
+			if !ok {
+				ks := NewKeyStore(s.GetName())
+				if pk, kerr := ks.GetPublicKey(issuer); kerr == nil && pk != "" {
+					pub, ok = pk, true
+				}
+			}
+		case jwt.AccountClaim:
+			if oc, oerr := s.ReadOperatorClaim(); oerr == nil && oc != nil {
+				pub, ok = oc.ResolveKey(issuer)
+			}
+			if !ok {
+				if ac, isAcc := ut.UnverifiedClaims().(*jwt.AccountClaims); isAcc {
+					pub, ok = ac.ResolveKey(issuer)
+				}
+			}
+			if !ok {
+				ks := NewKeyStore(s.GetName())
+				if pk, kerr := ks.GetPublicKey(issuer); kerr == nil && pk != "" {
+					pub, ok = pk, true
+				}
+			}
+		default:
+			pub, ok = s.ResolveIssuerKey(issuer, accountHint)
+		}
+	}
+	if !ok || pub == "" {
+		return nil, err
+	}
+	return ut.VerifyWithKey(pub)
+}
+
+// DecodeGeneric decodes and verifies a JWT as GenericClaims using the store's key chain.
+func (s *Store) DecodeGeneric(token string, accountHint string) (*jwt.GenericClaims, error) {
+	token = strings.TrimSpace(token)
+	if _, err := s.DecodeClaim(token, accountHint); err != nil {
+		return nil, err
+	}
+	ut, err := jwt.ParseGenericUnverified(token)
+	if err != nil {
+		return nil, err
+	}
+	gc, ok := ut.UnverifiedClaims().(*jwt.GenericClaims)
+	if !ok {
+		return nil, errors.New("not generic claim")
+	}
+	return gc, nil
+}
+
+// DecodeOperatorClaims decodes and verifies an Operator JWT using the store's key chain.
+func (s *Store) DecodeOperatorClaims(token string) (*jwt.OperatorClaims, error) {
+	claims, err := s.DecodeClaim(token, "")
+	if err != nil {
+		return nil, err
+	}
+	oc, ok := claims.(*jwt.OperatorClaims)
+	if !ok {
+		return nil, errors.New("not operator claim")
+	}
+	return oc, nil
+}
+
+// DecodeAccountClaims decodes and verifies an Account JWT using the store's key chain.
+func (s *Store) DecodeAccountClaims(token string) (*jwt.AccountClaims, error) {
+	claims, err := s.DecodeClaim(token, "")
+	if err != nil {
+		return nil, err
+	}
+	ac, ok := claims.(*jwt.AccountClaims)
+	if !ok {
+		return nil, errors.New("not account claim")
+	}
+	return ac, nil
+}
+
+// DecodeUserClaims decodes and verifies a User JWT using the store's key chain.
+func (s *Store) DecodeUserClaims(token string, accountHint string) (*jwt.UserClaims, error) {
+	claims, err := s.DecodeClaim(token, accountHint)
+	if err != nil {
+		return nil, err
+	}
+	uc, ok := claims.(*jwt.UserClaims)
+	if !ok {
+		return nil, errors.New("not user claim")
+	}
+	return uc, nil
+}
+
+// DecodeActivationClaims decodes and verifies an Activation JWT using the store's key chain.
+func (s *Store) DecodeActivationClaims(token string, accountHint string) (*jwt.ActivationClaims, error) {
+	claims, err := s.DecodeClaim(token, accountHint)
+	if err != nil {
+		return nil, err
+	}
+	ac, ok := claims.(*jwt.ActivationClaims)
+	if !ok {
+		return nil, errors.New("not activation claim")
+	}
+	return ac, nil
+}
+
 func (s *Store) ClaimType(data []byte) (jwt.ClaimType, error) {
 	// Decode the jwt to figure out where it goes
-	gc, err := jwt.DecodeGeneric(string(data))
+	token := strings.TrimSpace(string(data))
+	gc, err := s.DecodeGeneric(token, "")
 	if err != nil {
+		if errors.Is(err, jwt.ErrIssuerKeyRequired) {
+			if ut, perr := jwt.ParseUnverified(token); perr == nil {
+				if uc, ok := ut.UnverifiedClaims().(*jwt.UserClaims); ok {
+					issuer := uc.Issuer
+					if uc.IssuerAccount != "" {
+						issuer = uc.IssuerAccount
+					}
+					return "", fmt.Errorf("account with public key %q is not in the store", issuer)
+				}
+			}
+		}
 		return "", fmt.Errorf("invalid jwt: %w", err)
 	}
 	if gc.Name == "" {
@@ -407,7 +633,7 @@ func IsResolverURL(u string) bool {
 }
 
 func (s *Store) handleManagedAccount(data []byte) (*Report, error) {
-	ac, err := jwt.DecodeAccountClaims(string(data))
+	ac, err := s.DecodeAccountClaims(string(data))
 	if err != nil {
 		return nil, fmt.Errorf("error decoding account claim")
 	}
@@ -491,26 +717,37 @@ func (s *Store) StoreRaw(data []byte) error {
 	if s == nil {
 		return ErrNoStoreSet
 	}
-	ct, err := s.ClaimType(data)
+	token := strings.TrimSpace(string(data))
+	claims, err := s.DecodeClaim(token, "")
 	if err != nil {
-		return err
+		if errors.Is(err, jwt.ErrIssuerKeyRequired) {
+			if ut, perr := jwt.ParseUnverified(token); perr == nil {
+				if uc, ok := ut.UnverifiedClaims().(*jwt.UserClaims); ok {
+					issuer := uc.Issuer
+					if uc.IssuerAccount != "" {
+						issuer = uc.IssuerAccount
+					}
+					return fmt.Errorf("account with public key %q is not in the store", issuer)
+				}
+			}
+		}
+		return fmt.Errorf("invalid jwt: %w", err)
+	}
+	claimName := SafeName(claims.Claims().Name)
+	if claimName == "" {
+		return errors.New("jwt claim doesn't have a name")
+	}
+	if claimName == "." || claimName == ".." || strings.ContainsAny(claimName, `/\`) || filepath.Base(claimName) != claimName {
+		return fmt.Errorf("invalid jwt claim name %q", claimName)
 	}
 	var path string
-	switch ct {
-	case jwt.AccountClaim:
-		ac, err := jwt.DecodeAccountClaims(string(data))
-		if err != nil {
-			return err
-		}
-		path = filepath.Join(Accounts, ac.Name, JwtName(ac.Name))
-	case jwt.UserClaim:
-		uc, err := jwt.DecodeUserClaims(string(data))
-		if err != nil {
-			return err
-		}
-		issuer := uc.Issuer
-		if uc.IssuerAccount != "" {
-			issuer = uc.IssuerAccount
+	switch c := claims.(type) {
+	case *jwt.AccountClaims:
+		path = filepath.Join(Accounts, claimName, JwtName(claimName))
+	case *jwt.UserClaims:
+		issuer := c.Issuer
+		if c.IssuerAccount != "" {
+			issuer = c.IssuerAccount
 		}
 		var account string
 		dirEntries, err := s.List(Accounts)
@@ -519,11 +756,11 @@ func (s *Store) StoreRaw(data []byte) error {
 		}
 		for _, i := range dirEntries {
 			if i.IsDir() {
-				c, err := s.ReadAccountClaim(i.Name())
+				ac, err := s.ReadAccountClaim(i.Name())
 				if err != nil {
 					return err
 				}
-				if c.DidSign(uc) {
+				if ac.DidSign(c) {
 					account = i.Name()
 					break
 				}
@@ -532,15 +769,11 @@ func (s *Store) StoreRaw(data []byte) error {
 		if account == "" {
 			return fmt.Errorf("account with public key %q is not in the store", issuer)
 		}
-		path = filepath.Join(Accounts, account, Users, JwtName(uc.Name))
-	case jwt.OperatorClaim:
-		_, err := jwt.DecodeOperatorClaims(string(data))
-		if err != nil {
-			return err
-		}
+		path = filepath.Join(Accounts, account, Users, JwtName(claimName))
+	case *jwt.OperatorClaims:
 		path = JwtName(s.GetName())
 	default:
-		return fmt.Errorf("unsuported store claim type: %s", ct)
+		return fmt.Errorf("unsuported store claim type: %s", claims.ClaimType())
 	}
 
 	return s.Write(data, path)
@@ -595,7 +828,11 @@ func (s *Store) LoadClaim(name ...string) (*jwt.GenericClaims, error) {
 		if err != nil {
 			return nil, err
 		}
-		c, err := jwt.DecodeGeneric(string(d))
+		var accountHint string
+		if len(name) >= 2 && name[0] == Accounts {
+			accountHint = name[1]
+		}
+		c, err := s.DecodeGeneric(string(d), accountHint)
 		if err != nil {
 			return nil, err
 		}
@@ -609,7 +846,7 @@ func (s *Store) ReadOperatorClaim() (*jwt.OperatorClaims, error) {
 	if err != nil {
 		return nil, err
 	}
-	c, err := jwt.DecodeOperatorClaims(string(d))
+	c, err := s.DecodeOperatorClaims(string(d))
 	if err != nil {
 		return nil, err
 	}
@@ -636,7 +873,7 @@ func (s *Store) ReadAccountClaim(name string) (*jwt.AccountClaims, error) {
 	if err != nil {
 		return nil, err
 	}
-	c, err := jwt.DecodeAccountClaims(string(d))
+	c, err := s.DecodeAccountClaims(string(d))
 	if err != nil {
 		return nil, err
 	}
@@ -662,7 +899,7 @@ func (s *Store) ReadUserClaim(accountName string, name string) (*jwt.UserClaims,
 	if err != nil {
 		return nil, err
 	}
-	c, err := jwt.DecodeUserClaims(string(d))
+	c, err := s.DecodeUserClaims(string(d), accountName)
 	if err != nil {
 		return nil, err
 	}
@@ -759,13 +996,9 @@ type Context struct {
 }
 
 func (ctx *Context) SetContext(name string, pub string) error {
-	kp, err := nkeys.FromPublicKey(pub)
+	pre, err := PubKeyType(pub)
 	if err != nil {
 		return fmt.Errorf("error parsing public key: %w", err)
-	}
-	pre, err := KeyType(kp)
-	if err != nil {
-		return err
 	}
 
 	var e *Entity
@@ -778,10 +1011,26 @@ func (ctx *Context) SetContext(name string, pub string) error {
 
 	if e != nil {
 		e.Name = name
-		e.PublicKey = pub
+		e.PublicKey = CanonicalKeyID(pub)
 	}
 
 	return nil
+}
+
+func (s *Store) loadClaimUnverified(name ...string) (*jwt.GenericClaims, error) {
+	d, err := s.Read(name...)
+	if err != nil {
+		return nil, err
+	}
+	ut, err := jwt.ParseGenericUnverified(strings.TrimSpace(string(d)))
+	if err != nil {
+		return nil, err
+	}
+	gc, ok := ut.UnverifiedClaims().(*jwt.GenericClaims)
+	if !ok {
+		return nil, errors.New("not generic claim")
+	}
+	return gc, nil
 }
 
 func (s *Store) GetContext() (*Context, error) {
@@ -793,7 +1042,12 @@ func (s *Store) GetContext() (*Context, error) {
 
 	root, err := s.LoadRootClaim()
 	if err != nil {
-		return nil, fmt.Errorf("error reading root: %w", err)
+		if errors.Is(err, jwt.ErrIssuerKeyRequired) {
+			root, err = s.loadClaimUnverified(JwtName(s.GetName()))
+		}
+		if err != nil {
+			return nil, fmt.Errorf("error reading root: %w", err)
+		}
 	}
 
 	if root != nil {
@@ -807,8 +1061,16 @@ func (s *Store) GetContext() (*Context, error) {
 
 	if s.DefaultAccount != "" {
 		ac, err = s.LoadClaim(Accounts, s.DefaultAccount, JwtName(s.DefaultAccount))
+		if err != nil && errors.Is(err, jwt.ErrIssuerKeyRequired) {
+			ac, err = s.loadClaimUnverified(Accounts, s.DefaultAccount, JwtName(s.DefaultAccount))
+		}
 	} else {
 		ac, err = s.LoadDefaultEntity(Accounts)
+		if err != nil && errors.Is(err, jwt.ErrIssuerKeyRequired) {
+			if dirs, lerr := s.ListSubContainers(Accounts); lerr == nil && len(dirs) == 1 {
+				ac, err = s.loadClaimUnverified(Accounts, dirs[0], JwtName(dirs[0]))
+			}
+		}
 	}
 
 	if err != nil {
@@ -896,7 +1158,7 @@ func (ctx *Context) DefaultUserClaim(accountName string) (*jwt.UserClaims, error
 	return nil, fmt.Errorf("no default user available for account %s", accountName)
 }
 
-// GetAccountKeys returns the public keys for the named account followed
+// GetAccountKeys returns the canonical key IDs for the named account followed
 // by its signing keys
 func (ctx *Context) GetAccountKeys(name string) ([]string, error) {
 	var keys []string
@@ -909,11 +1171,13 @@ func (ctx *Context) GetAccountKeys(name string) ([]string, error) {
 		return nil, nil
 	}
 	keys = append(keys, ac.Subject)
-	keys = append(keys, ac.SigningKeys.Keys()...)
+	for _, k := range ac.SigningKeys.Keys() {
+		keys = append(keys, CanonicalKeyID(k))
+	}
 	return keys, nil
 }
 
-// GetOperatorKeys returns the public keys for the operator
+// GetOperatorKeys returns the canonical key IDs for the operator
 // followed by its signing keys
 func (ctx *Context) GetOperatorKeys() ([]string, error) {
 	var keys []string
@@ -926,6 +1190,8 @@ func (ctx *Context) GetOperatorKeys() ([]string, error) {
 		return nil, nil
 	}
 	keys = append(keys, oc.Subject)
-	keys = append(keys, oc.SigningKeys...)
+	for _, k := range oc.SigningKeys {
+		keys = append(keys, CanonicalKeyID(k))
+	}
 	return keys, nil
 }

@@ -44,6 +44,7 @@ func CreateAddAccountCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&params.name, "name", "n", "", "account name")
 	cmd.Flags().StringVarP(&params.keyPath, "public-key", "k", "", "public key identifying the account")
+	cmd.Flags().StringVar(&params.algStr, "alg", "", signingAlgUsage)
 	params.TimeParams.BindFlags(cmd)
 	params.PermissionsParams.bindSetFlags(cmd, "default permissions")
 
@@ -62,6 +63,7 @@ type AddAccountParams struct {
 	name     string
 	generate bool
 	keyPath  string
+	algStr   string
 	akp      nkeys.KeyPair
 }
 
@@ -126,7 +128,15 @@ func (p *AddAccountParams) PreInteractive(ctx ActionCtx) error {
 func (p *AddAccountParams) Load(ctx ActionCtx) error {
 	var err error
 	if p.generate {
-		p.akp, err = nkeys.CreateAccount()
+		defaultAlg := nkeys.AlgMLDSA44
+		if oc, oerr := ctx.StoreCtx().Store.ReadOperatorClaim(); oerr == nil && oc != nil {
+			defaultAlg = signingAlgFromKey(oc.Subject)
+		}
+		alg, err := parseSigningAlg(p.algStr, defaultAlg)
+		if err != nil {
+			return err
+		}
+		p.akp, err = nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, alg)
 		if err != nil {
 			return err
 		}
@@ -278,7 +288,8 @@ func (p *AddAccountParams) Run(ctx ActionCtx) (store.Status, error) {
 	}
 
 	if p.generate {
-		r.AddOK("generated and stored account key %q", pk)
+		id, _ := p.akp.ID()
+		r.AddOK("generated and stored account key %q", id)
 	}
 	StoreAccountAndUpdateStatus(ctx, p.token, r)
 	if r.HasNoErrors() {

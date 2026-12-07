@@ -284,6 +284,9 @@ func TestReply(t *testing.T) {
 	m, err := nc.Request(v, []byte(v), 15*time.Second)
 	require.NoError(t, err)
 	require.Equal(t, v, string(m.Data))
+
+	r := <-c
+	require.NoError(t, r.err)
 }
 
 func TestReplyPermissionViolation(t *testing.T) {
@@ -315,5 +318,3 @@ func TestReplyPermissionViolation(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "Permissions Violation")
 }
-
-

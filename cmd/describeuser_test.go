@@ -89,7 +89,7 @@ func TestDescribeUserRaw(t *testing.T) {
 	stdout, err := ExecuteCmd(createDescribeUserCmd())
 	require.NoError(t, err)
 
-	uc, err := jwt.DecodeUserClaims(stdout.Out)
+	uc, err := ts.Store.DecodeUserClaims(strings.TrimSpace(stdout.Out), "A")
 	require.NoError(t, err)
 
 	require.NotNil(t, uc)

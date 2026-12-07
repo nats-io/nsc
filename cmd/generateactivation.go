@@ -228,7 +228,7 @@ func (p *GenerateActivationParams) Run(ctx ActionCtx) (store.Status, error) {
 	p.activation.Activation.ImportSubject = jwt.Subject(p.subject)
 	p.activation.Activation.ImportType = p.export.Type
 
-	spub, err := p.signerKP.PublicKey()
+	spub, err := p.signerKP.ID()
 	if err != nil {
 		return nil, err
 	}

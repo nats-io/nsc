@@ -135,9 +135,12 @@ func Test_MigrateKeys(t *testing.T) {
 
 	// directory for keystore has a "keys" and "creds"
 	keysDir := filepath.Join(ks, "keys")
-	require.FileExists(t, filepath.Join(keysDir, "O", opk[1:3], fmt.Sprintf("%s.nk", opk)))
-	require.FileExists(t, filepath.Join(keysDir, "A", apk[1:3], fmt.Sprintf("%s.nk", apk)))
-	require.FileExists(t, filepath.Join(keysDir, "U", upk[1:3], fmt.Sprintf("%s.nk", upk)))
+	opkID := store.CanonicalKeyID(opk)
+	apkID := store.CanonicalKeyID(apk)
+	upkID := store.CanonicalKeyID(upk)
+	require.FileExists(t, filepath.Join(keysDir, "O", opkID[1:3], fmt.Sprintf("%s.nk", opkID)))
+	require.FileExists(t, filepath.Join(keysDir, "A", apkID[1:3], fmt.Sprintf("%s.nk", apkID)))
+	require.FileExists(t, filepath.Join(keysDir, "U", upkID[1:3], fmt.Sprintf("%s.nk", upkID)))
 
 	credsDir := filepath.Join(ks, "creds")
 	cf := filepath.Join(credsDir, "O", "A", "U.creds")

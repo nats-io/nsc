@@ -110,20 +110,45 @@ func bodyAsJson(data []byte) ([]byte, error) {
 type BaseDescribe struct {
 	raw        []byte
 	kind       jwt.ClaimType
+	claims     jwt.Claims
+	unverified bool
 	outputFile string
 }
 
 func (p *BaseDescribe) Init() error {
+	return p.InitWithStore(nil)
+}
+
+func (p *BaseDescribe) InitWithStore(s *store.Store) error {
 	token, err := jwt.ParseDecoratedJWT(p.raw)
 	if err != nil {
 		return err
 	}
 	p.raw = []byte(token)
-	gc, err := jwt.DecodeGeneric(token)
+	if s == nil {
+		if op := GetConfig().Operator; op != "" {
+			if loaded, lerr := GetConfig().LoadStore(op); lerr == nil {
+				s = loaded
+			}
+		}
+	}
+	claims, err := s.DecodeClaim(token, "")
 	if err != nil {
+		if errors.Is(err, jwt.ErrIssuerKeyRequired) {
+			ut, perr := jwt.ParseUnverified(token)
+			if perr != nil {
+				return perr
+			}
+			p.claims = ut.UnverifiedClaims()
+			p.kind = ut.Type()
+			p.unverified = true
+			return nil
+		}
 		return err
 	}
-	p.kind = gc.ClaimType()
+	p.claims = claims
+	p.kind = claims.ClaimType()
+	p.unverified = false
 	return nil
 }
 
@@ -160,38 +185,33 @@ func (p *BaseDescribe) Describe(ctx ActionCtx) (store.Status, error) {
 }
 
 func (p *BaseDescribe) Structured() ([]byte, error) {
+	if p.claims == nil {
+		if err := p.Init(); err != nil {
+			return []byte(""), err
+		}
+	}
 	var describer Describer
-	switch p.kind {
-	case jwt.AccountClaim:
-		ac, err := jwt.DecodeAccountClaims(string(p.raw))
-		if err != nil {
-			return []byte(""), err
-		}
-		describer = NewAccountDescriber(*ac)
-	case jwt.ActivationClaim:
-		ac, err := jwt.DecodeActivationClaims(string(p.raw))
-		if err != nil {
-			return []byte(""), err
-		}
-		describer = NewActivationDescriber(*ac)
-	case jwt.UserClaim:
-		uc, err := jwt.DecodeUserClaims(string(p.raw))
-		if err != nil {
-			return []byte(""), err
-		}
-		describer = NewUserDescriber(*uc)
-	case jwt.OperatorClaim:
-		oc, err := jwt.DecodeOperatorClaims(string(p.raw))
-		if err != nil {
-			return []byte(""), err
-		}
-		describer = NewOperatorDescriber(*oc)
+	switch c := p.claims.(type) {
+	case *jwt.AccountClaims:
+		describer = NewAccountDescriber(*c)
+	case *jwt.ActivationClaims:
+		describer = NewActivationDescriber(*c)
+	case *jwt.UserClaims:
+		describer = NewUserDescriber(*c)
+	case *jwt.OperatorClaims:
+		describer = NewOperatorDescriber(*c)
+	case *jwt.SuccessionClaims:
+		describer = NewSuccessionDescriber(*c)
 	}
 
 	if describer == nil {
 		return []byte(""), fmt.Errorf("describer for %q is not implemented", p.kind)
 	}
-	return []byte(describer.Describe()), nil
+	out := describer.Describe()
+	if p.unverified {
+		out = fmt.Sprintf("NOTE: signature not verified (issuer public key not available)\n%s", out)
+	}
+	return []byte(out), nil
 }
 
 func (p *BaseDescribe) Raw(decorate bool) ([]byte, error) {

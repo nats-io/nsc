@@ -107,13 +107,13 @@ func validateAddUserClaims(t *testing.T, ts *TestStore) {
 	sc, err := ts.Store.ReadUserClaim("A", "U")
 	require.NoError(t, err, "reading user claim")
 
-	pub, err := skp.PublicKey()
+	pub, err := skp.ID()
 	require.NoError(t, err)
 	require.Equal(t, sc.Subject, pub, "public key is subject")
 
 	okp := ts.GetAccountKey(t, "A")
 
-	oppub, err := okp.PublicKey()
+	oppub, err := okp.ID()
 	require.NoError(t, err, "getting public key for account")
 	require.Equal(t, sc.Issuer, oppub, "account signed it")
 
@@ -180,7 +180,7 @@ func Test_AddUser_WithSK(t *testing.T) {
 	u, err := ts.Store.ReadUserClaim("A", "bb")
 	require.NoError(t, err)
 	require.NotNil(t, u)
-	require.Equal(t, u.Issuer, pk)
+	require.Equal(t, u.Issuer, store.CanonicalKeyID(pk))
 	require.True(t, ac.DidSign(u))
 }
 
@@ -292,6 +292,8 @@ func Test_AddUserWithInteractiveCustomKey(t *testing.T) {
 	require.NoError(t, err)
 	pk, err := kp.PublicKey()
 	require.NoError(t, err)
+	id, err := kp.ID()
+	require.NoError(t, err)
 
 	inputs := []interface{}{"aa", false, string(sk), "0", "0"}
 	cmd := CreateAddUserCmd()
@@ -301,7 +303,7 @@ func Test_AddUserWithInteractiveCustomKey(t *testing.T) {
 
 	uc, err := ts.Store.ReadUserClaim("A", "aa")
 	require.NoError(t, err)
-	require.Equal(t, pk, uc.Subject)
+	require.Equal(t, id, uc.Subject)
 	require.Empty(t, uc.IssuerAccount)
 	require.False(t, ts.KeyStore.HasPrivateKey(pk))
 
@@ -313,7 +315,7 @@ func Test_AddUserWithInteractiveCustomKey(t *testing.T) {
 
 	uc, err = ts.Store.ReadUserClaim("A", "bb")
 	require.NoError(t, err)
-	require.Equal(t, pk, uc.Subject)
+	require.Equal(t, id, uc.Subject)
 	require.Empty(t, uc.IssuerAccount)
 	require.False(t, ts.KeyStore.HasPrivateKey(pk))
 
@@ -329,7 +331,7 @@ func Test_AddUserWithInteractiveCustomKey(t *testing.T) {
 
 	uc, err = ts.Store.ReadUserClaim("A", "cc")
 	require.NoError(t, err)
-	require.Equal(t, pk, uc.Subject)
+	require.Equal(t, id, uc.Subject)
 	require.Empty(t, uc.IssuerAccount)
 	require.False(t, ts.KeyStore.HasPrivateKey(pk))
 }
@@ -443,7 +445,7 @@ func Test_AddUserWithSigningKeyOnly(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, claim.IssuerAccount)
 	require.NotEqual(t, claim.Issuer, claim.IssuerAccount)
-	require.Equal(t, claim.Issuer, pk)
+	require.Equal(t, claim.Issuer, store.CanonicalKeyID(pk))
 }
 
 func Test_AddUserWithSigningKeyInteractive(t *testing.T) {
@@ -478,7 +480,7 @@ func Test_AddUserWithSigningKeyInteractive(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, claim.IssuerAccount)
 	require.NotEqual(t, claim.Issuer, claim.IssuerAccount)
-	require.Equal(t, claim.Issuer, pk)
+	require.Equal(t, claim.Issuer, store.CanonicalKeyID(pk))
 }
 
 func Test_AddUser_QueuePermissions(t *testing.T) {

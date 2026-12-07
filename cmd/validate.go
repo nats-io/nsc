@@ -143,8 +143,9 @@ func (p *ValidateCmdParams) validateFile(ctx ActionCtx) error {
 		cnt   int
 	}
 	summary := map[string]*entry{}
-	lines := strings.Split(string(f), "\n")
-	for _, l := range lines {
+	rawLines := strings.Split(string(f), "\n")
+	var tokens []string
+	for _, l := range rawLines {
 		l = strings.TrimSpace(l)
 		if l == "" {
 			continue
@@ -153,7 +154,61 @@ func (p *ValidateCmdParams) validateFile(ctx ActionCtx) error {
 		if i := strings.Index(l, "|"); i != -1 {
 			l = l[i+1:]
 		}
-		c, err := jwt.Decode(l)
+		tokens = append(tokens, l)
+	}
+	var operators []*jwt.OperatorClaims
+	var accounts []*jwt.AccountClaims
+	// First collect any operator claims from the file so account/user tokens in the same file can verify.
+	for _, tok := range tokens {
+		if oc, err := jwt.DecodeOperatorClaims(tok); err == nil {
+			operators = append(operators, oc)
+		}
+	}
+	resolveKey := func(issuerID string) (string, bool) {
+		for _, oc := range operators {
+			if pub, ok := oc.ResolveKey(issuerID); ok {
+				return pub, true
+			}
+		}
+		for _, ac := range accounts {
+			if pub, ok := ac.ResolveKey(issuerID); ok {
+				return pub, true
+			}
+		}
+		if ctx != nil && ctx.StoreCtx() != nil && ctx.StoreCtx().Store != nil {
+			if pub, ok := ctx.StoreCtx().Store.ResolveIssuerKey(issuerID, ""); ok {
+				return pub, true
+			}
+		}
+		return "", false
+	}
+	decodeToken := func(tok string) (jwt.Claims, error) {
+		ut, err := jwt.ParseUnverified(tok)
+		if err != nil {
+			return nil, err
+		}
+		c, err := ut.Verify(nil)
+		if err == nil {
+			return c, nil
+		}
+		if !errors.Is(err, jwt.ErrIssuerKeyRequired) {
+			return nil, err
+		}
+		if pub, ok := resolveKey(ut.Issuer()); ok {
+			return ut.VerifyWithKey(pub)
+		}
+		return nil, err
+	}
+	// Pre-collect account claims so user tokens appearing earlier in the file can also resolve.
+	for _, tok := range tokens {
+		if c, err := decodeToken(tok); err == nil {
+			if ac, ok := c.(*jwt.AccountClaims); ok {
+				accounts = append(accounts, ac)
+			}
+		}
+	}
+	for _, l := range tokens {
+		c, err := decodeToken(l)
 		if err != nil {
 			return fmt.Errorf("claim decoding error: '%v' claim: '%v'", err, l)
 		}
@@ -189,11 +244,32 @@ func (p *ValidateCmdParams) validateFile(ctx ActionCtx) error {
 
 func (p *ValidateCmdParams) validate(ctx ActionCtx) error {
 	var err error
-	oc, err := ctx.StoreCtx().Store.ReadOperatorClaim()
+	s := ctx.StoreCtx().Store
+	oc, err := s.ReadOperatorClaim()
+	opSigUnverified := false
 	if err != nil {
-		return err
+		if errors.Is(err, jwt.ErrIssuerKeyRequired) {
+			if raw, rerr := s.ReadRawOperatorClaim(); rerr == nil {
+				if ut, perr := jwt.ParseUnverified(strings.TrimSpace(string(raw))); perr == nil {
+					if uoc, ok := ut.UnverifiedClaims().(*jwt.OperatorClaims); ok {
+						oc = uoc
+						opSigUnverified = true
+						err = nil
+					}
+				}
+			}
+		}
+		if err != nil {
+			return err
+		}
 	}
 	p.operator = p.validateJWT(oc)
+	if opSigUnverified {
+		if p.operator == nil {
+			p.operator = &jwt.ValidationResults{}
+		}
+		p.operator.AddError("operator JWT signature could not be verified: issuer public key not found")
+	}
 	if !oc.DidSign(oc) {
 		if p.operator == nil {
 			p.operator = &jwt.ValidationResults{}
@@ -207,16 +283,36 @@ func (p *ValidateCmdParams) validate(ctx ActionCtx) error {
 	}
 
 	for _, v := range p.accounts {
-		ac, err := ctx.StoreCtx().Store.ReadAccountClaim(v)
+		ac, err := s.ReadAccountClaim(v)
+		accSigUnverified := false
 		if err != nil {
 			if store.IsNotExist(err) {
 				continue
 			}
-			return err
+			if errors.Is(err, jwt.ErrIssuerKeyRequired) {
+				if raw, rerr := s.ReadRawAccountClaim(v); rerr == nil {
+					if ut, perr := jwt.ParseUnverified(strings.TrimSpace(string(raw))); perr == nil {
+						if uac, ok := ut.UnverifiedClaims().(*jwt.AccountClaims); ok {
+							ac = uac
+							accSigUnverified = true
+							err = nil
+						}
+					}
+				}
+			}
+			if err != nil {
+				return err
+			}
 		}
 		aci := p.validateJWT(ac)
 		if aci != nil {
 			p.accountValidations[v] = aci
+		}
+		if accSigUnverified {
+			if p.accountValidations[v] == nil {
+				p.accountValidations[v] = &jwt.ValidationResults{}
+			}
+			p.accountValidations[v].AddError("account JWT signature could not be verified: issuer public key not found")
 		}
 		if oc.SystemAccount == ac.Subject {
 			if ac.Limits.IsJSEnabled() {
@@ -232,14 +328,28 @@ func (p *ValidateCmdParams) validate(ctx ActionCtx) error {
 			}
 			p.accountValidations[v].AddError("Account is not issued by operator or operator signing keys")
 		}
-		users, err := ctx.StoreCtx().Store.ListEntries(store.Accounts, v, store.Users)
+		users, err := s.ListEntries(store.Accounts, v, store.Users)
 		if err != nil {
 			return err
 		}
 		for _, u := range users {
-			uc, err := ctx.StoreCtx().Store.ReadUserClaim(v, u)
+			uc, err := s.ReadUserClaim(v, u)
+			usrSigUnverified := false
 			if err != nil {
-				return err
+				if errors.Is(err, jwt.ErrIssuerKeyRequired) {
+					if raw, rerr := s.ReadRawUserClaim(v, u); rerr == nil {
+						if ut, perr := jwt.ParseUnverified(strings.TrimSpace(string(raw))); perr == nil {
+							if uuc, ok := ut.UnverifiedClaims().(*jwt.UserClaims); ok {
+								uc = uuc
+								usrSigUnverified = true
+								err = nil
+							}
+						}
+					}
+				}
+				if err != nil {
+					return err
+				}
 			}
 			if uvr := p.validateJWT(uc); uvr != nil {
 				for _, vi := range uvr.Issues {
@@ -250,12 +360,21 @@ func (p *ValidateCmdParams) validate(ctx ActionCtx) error {
 					p.accountValidations[v].Add(vi)
 				}
 			}
+			if usrSigUnverified {
+				if p.accountValidations[v] == nil {
+					p.accountValidations[v] = &jwt.ValidationResults{}
+				}
+				p.accountValidations[v].AddError("user %q JWT signature could not be verified: issuer public key not found", u)
+			}
 			if !ac.DidSign(uc) {
 				if p.accountValidations[v] == nil {
 					p.accountValidations[v] = &jwt.ValidationResults{}
 				}
 				p.accountValidations[v].AddError("user %q is not issued by account or account signing keys", u)
 			} else if oc.StrictSigningKeyUsage && uc.Issuer == ac.Subject {
+				if p.accountValidations[v] == nil {
+					p.accountValidations[v] = &jwt.ValidationResults{}
+				}
 				p.accountValidations[v].AddError("user %q is issued by account key but operator is in strict mode", u)
 			}
 		}

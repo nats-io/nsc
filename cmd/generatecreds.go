@@ -120,7 +120,7 @@ func (p *GenerateCredsParams) Validate(ctx ActionCtx) error {
 		return err
 	}
 
-	uc, err := jwt.DecodeUserClaims(string(p.entityJwt))
+	uc, err := ctx.StoreCtx().Store.DecodeUserClaims(string(p.entityJwt), p.AccountContextParams.Name)
 	if err != nil {
 		return fmt.Errorf("error decoding user %q in %q jwt: %v", p.AccountContextParams.Name, p.user, err)
 	}

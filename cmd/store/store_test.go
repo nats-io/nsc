@@ -329,7 +329,9 @@ func TestStore_ListSubContainers(t *testing.T) {
 
 func TestStore_GetAccountKeys(t *testing.T) {
 	_, _, kp := CreateOperatorKey(t)
-	_, apub, _ := CreateAccountKey(t)
+	_, apub, akp := CreateAccountKey(t)
+	aid, err := akp.ID()
+	require.NoError(t, err)
 
 	s := CreateTestStoreForOperator(t, "O", kp)
 
@@ -351,9 +353,11 @@ func TestStore_GetAccountKeys(t *testing.T) {
 	keys, err = ctx.GetAccountKeys("A")
 	require.NoError(t, err)
 	require.Len(t, keys, 1)
-	require.Contains(t, keys, apub)
+	require.Contains(t, keys, aid)
 
-	_, apub2, _ := CreateAccountKey(t)
+	_, apub2, akp2 := CreateAccountKey(t)
+	aid2, err := akp2.ID()
+	require.NoError(t, err)
 	ac.SigningKeys.Add(apub2)
 	cd, err = ac.Encode(kp)
 	require.NoError(t, err)
@@ -364,8 +368,8 @@ func TestStore_GetAccountKeys(t *testing.T) {
 	keys, err = ctx.GetAccountKeys("A")
 	require.NoError(t, err)
 	require.Len(t, keys, 2)
-	require.Equal(t, apub, keys[0])
-	require.Equal(t, apub2, keys[1])
+	require.Equal(t, aid, keys[0])
+	require.Equal(t, aid2, keys[1])
 }
 
 func assertErrorMessage(t *testing.T, err error, errMsg string) {

@@ -14,6 +14,7 @@
 package cmd
 
 import (
+	"github.com/nats-io/nsc/v2/cmd/store"
 	"github.com/stretchr/testify/require"
 	"testing"
 )
@@ -45,7 +46,7 @@ func Test_ReIssue(t *testing.T) {
 		out.Out,
 	)
 	require.Len(t, op3.SigningKeys, 1)
-	require.True(t, op3.SigningKeys.Contains(op2.Subject))
+	require.True(t, op3.HasSigningKey(op2.Subject))
 
 	ac, err := ts.Store.ReadAccountClaim("A")
 	require.NoError(t, err)
@@ -57,7 +58,7 @@ func Test_ReIssue(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEqual(t, op3.Subject, op4.Subject)
 	require.Len(t, op4.SigningKeys, 1)
-	require.True(t, op4.SigningKeys.Contains(op2.Subject))
+	require.True(t, op4.HasSigningKey(op2.Subject))
 
 	ac, err = ts.Store.ReadAccountClaim("A")
 	require.NoError(t, err)
@@ -83,11 +84,12 @@ func Test_ReIssueWithKey(t *testing.T) {
 	require.NoError(t, err)
 	op2, err := ts.Store.ReadOperatorClaim()
 	require.NoError(t, err)
+	pubID := store.CanonicalKeyID(pub)
 	require.NotEqual(t, op1.Subject, op2.Subject)
-	require.Equal(t, pub, op2.Subject)
+	require.Equal(t, pubID, op2.Subject)
 	require.Equal(
 		t,
-		"[ OK ] operator \"O\" successfully changed identity to: "+pub+"\n"+
+		"[ OK ] operator \"O\" successfully changed identity to: "+pubID+"\n"+
 			"[ OK ] account \"A\" re-signed\n"+
 			"all jobs succeeded\n",
 		out.Out,
@@ -113,7 +115,7 @@ func Test_ReIssueStrict(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEqual(t, op1.Subject, op3.Subject)
 	require.Len(t, op3.SigningKeys, 1)
-	require.True(t, op3.SigningKeys.Contains(op1.Subject))
+	require.True(t, op3.HasSigningKey(op1.Subject))
 	ac, err := ts.Store.ReadAccountClaim("A")
 	require.NoError(t, err)
 	require.True(t, op3.DidSign(ac))

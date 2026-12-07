@@ -14,6 +14,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -46,6 +47,7 @@ func createMigrateCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&params.url, "url", "u", "", "path or url to import jwt from")
 	cmd.Flags().StringVarP(&params.storeDir, "operator-dir", "", "", "path to an operator dir - all accounts are migrated")
 	cmd.Flags().BoolVarP(&params.overwrite, "force", "F", false, "overwrite accounts with the same name")
+	cmd.Flags().StringVar(&params.issuerKey, "issuer-key", "", "full public key or seed of the foreign post-quantum operator to verify the migrated account JWT")
 	return cmd
 }
 
@@ -57,6 +59,7 @@ type MigrateCmdParams struct {
 	url       string
 	storeDir  string
 	overwrite bool
+	issuerKey string
 	Jobs      []*MigrateJob
 }
 
@@ -118,10 +121,13 @@ func (p *MigrateCmdParams) Load(ctx ActionCtx) error {
 		}
 		for _, n := range names {
 			mj := NewMigrateJob(filepath.Join(p.storeDir, store.Accounts, n, store.JwtName(n)), p.overwrite)
+			mj.sourceStore = s
+			mj.issuerKey = p.issuerKey
 			p.Jobs = append(p.Jobs, &mj)
 		}
 	} else {
 		mj := NewMigrateJob(p.url, p.overwrite)
+		mj.issuerKey = p.issuerKey
 		p.Jobs = append(p.Jobs, &mj)
 	}
 
@@ -172,6 +178,8 @@ type MigrateJob struct {
 	operator      string
 	migratedUsers []*jwt.UserClaims
 	overwrite     bool
+	issuerKey     string
+	sourceStore   *store.Store
 
 	status store.Status
 }
@@ -192,6 +200,50 @@ func (j *MigrateJob) getAccountKeys() []string {
 	return keys
 }
 
+func decodeAccountForMigrate(ctx ActionCtx, token string, sourceStore *store.Store, issuerKey string) (*jwt.AccountClaims, error) {
+	if issuerKey != "" {
+		kp, kerr := store.ResolveKey(issuerKey)
+		if kerr != nil || kp == nil {
+			return nil, fmt.Errorf("failed to resolve --issuer-key: %v", kerr)
+		}
+		pub, perr := kp.PublicKey()
+		if perr != nil {
+			return nil, fmt.Errorf("failed to extract public key from --issuer-key: %v", perr)
+		}
+		decoded, derr := jwt.DecodeWithKey(strings.TrimSpace(token), pub)
+		if derr != nil {
+			return nil, derr
+		}
+		mac, ok := decoded.(*jwt.AccountClaims)
+		if !ok {
+			return nil, errors.New("not account claim")
+		}
+		return mac, nil
+	}
+	if sourceStore != nil {
+		if mac, merr := sourceStore.DecodeAccountClaims(token); merr == nil {
+			return mac, nil
+		}
+	}
+	ac, err := ctx.StoreCtx().Store.DecodeAccountClaims(token)
+	if err == nil {
+		return ac, nil
+	}
+	if !errors.Is(err, jwt.ErrIssuerKeyRequired) {
+		return nil, err
+	}
+	// Check other local operators in case migrating between local operator stores.
+	cfg := GetConfig()
+	for _, opName := range cfg.ListOperators() {
+		if s, serr := cfg.LoadStore(opName); serr == nil {
+			if mac, merr := s.DecodeAccountClaims(token); merr == nil {
+				return mac, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("%w (supply --issuer-key with the source operator's full public key to verify before migrating)", err)
+}
+
 func (j *MigrateJob) Load(ctx ActionCtx) {
 	if j.url == "" {
 		j.status = store.ErrorStatus("an url or path to the account jwt is required")
@@ -209,7 +261,7 @@ func (j *MigrateJob) Load(ctx ActionCtx) {
 		j.status = store.ErrorStatus("error parsing JWT: %v", err)
 		return
 	}
-	j.claim, err = jwt.DecodeAccountClaims(j.accountToken)
+	j.claim, err = decodeAccountForMigrate(ctx, j.accountToken, j.sourceStore, j.issuerKey)
 	if err != nil {
 		j.status = store.ErrorStatus("error decoding JWT: %v", err)
 		return
@@ -279,7 +331,7 @@ func (j *MigrateJob) Run(ctx ActionCtx) {
 		j.status = store.ErrorStatus("%v", err)
 		return
 	}
-	ac, err := jwt.DecodeAccountClaims(token)
+	ac, err := decodeAccountForMigrate(ctx, token, j.sourceStore, j.issuerKey)
 	if err != nil {
 		j.status = store.ErrorStatus("%v", err)
 		return
@@ -338,7 +390,7 @@ func (j *MigrateJob) Run(ctx ActionCtx) {
 						j.status = store.ErrorStatus("%v", err)
 						return
 					}
-					uc, err := jwt.DecodeUserClaims(s)
+					uc, err := ctx.StoreCtx().Store.DecodeUserClaims(s, ac.Name)
 					if err != nil {
 						j.status = store.ErrorStatus("%v", err)
 						return

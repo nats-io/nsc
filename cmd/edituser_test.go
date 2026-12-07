@@ -213,7 +213,7 @@ func Test_EditUserSK(t *testing.T) {
 	require.NoError(t, err)
 	uc, err = ts.Store.ReadUserClaim("A", "U")
 	require.NoError(t, err)
-	require.Equal(t, uc.Issuer, p)
+	require.Equal(t, uc.Issuer, store.CanonicalKeyID(p))
 	require.Equal(t, uc.IssuerAccount, ac.Subject)
 }
 
@@ -233,14 +233,14 @@ func Test_EditUserAddedWithSK(t *testing.T) {
 	ts.AddUserWithSigner(t, "A", "U", sk)
 	uc, err := ts.Store.ReadUserClaim("A", "U")
 	require.NoError(t, err)
-	require.Equal(t, uc.Issuer, p)
+	require.Equal(t, uc.Issuer, store.CanonicalKeyID(p))
 	require.Equal(t, uc.IssuerAccount, ac.Subject)
 
 	_, err = ExecuteCmd(HoistRootFlags(createEditUserCmd()), []string{"-n", "U", "--allow-pub", "foo", "-K", string(s)}...)
 	require.NoError(t, err)
 	uc, err = ts.Store.ReadUserClaim("A", "U")
 	require.NoError(t, err)
-	require.Equal(t, uc.Issuer, p)
+	require.Equal(t, uc.Issuer, store.CanonicalKeyID(p))
 	require.Equal(t, uc.IssuerAccount, ac.Subject)
 }
 
@@ -387,7 +387,7 @@ func Test_EditUserWithSigningKeyOnly(t *testing.T) {
 	require.Equal(t, claim.Limits.Payload, int64(5))
 	require.NotEmpty(t, claim.IssuerAccount)
 	require.NotEqual(t, claim.Issuer, claim.IssuerAccount)
-	require.Equal(t, claim.Issuer, pk)
+	require.Equal(t, claim.Issuer, store.CanonicalKeyID(pk))
 }
 
 func Test_EditUserWithSigningKeyInteractive(t *testing.T) {
@@ -426,7 +426,7 @@ func Test_EditUserWithSigningKeyInteractive(t *testing.T) {
 	require.Equal(t, claim.Limits.Payload, int64(5))
 	require.NotEmpty(t, claim.IssuerAccount)
 	require.NotEqual(t, claim.Issuer, claim.IssuerAccount)
-	require.Equal(t, claim.Issuer, pk)
+	require.Equal(t, claim.Issuer, store.CanonicalKeyID(pk))
 }
 
 func Test_EditUserSk(t *testing.T) {
@@ -447,13 +447,13 @@ func Test_EditUserSk(t *testing.T) {
 	ts.AddUserWithSigner(t, "A", "u", sk)
 	uc, err := ts.Store.ReadUserClaim("A", "u")
 	require.NoError(t, err)
-	require.Equal(t, uc.Issuer, pSk)
+	require.Equal(t, uc.Issuer, store.CanonicalKeyID(pSk))
 
 	_, err = ExecuteCmd(createEditUserCmd(), []string{"--tag", "foo"}...)
 	require.NoError(t, err)
 	uc, err = ts.Store.ReadUserClaim("A", "u")
 	require.NoError(t, err)
-	require.Equal(t, uc.Issuer, pSk)
+	require.Equal(t, uc.Issuer, store.CanonicalKeyID(pSk))
 }
 
 func Test_EditUserSubs(t *testing.T) {

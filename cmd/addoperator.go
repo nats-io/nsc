@@ -49,6 +49,7 @@ func createAddOperatorCmd() *cobra.Command {
 	cmd.Flags().BoolVarP(&params.genSk, "generate-signing-key", "", false, "generate a signing key with the operator")
 	cmd.Flags().BoolVarP(&params.sysAcc, "sys", "s", false, "generate system account with the operator (if specified will be signed with signing key)")
 	cmd.Flags().BoolVarP(&params.force, "force", "", false, "on import, overwrite existing when already present")
+	cmd.Flags().StringVar(&params.algStr, "alg", "", signingAlgUsage)
 	params.TimeParams.BindFlags(cmd)
 
 	return cmd
@@ -78,6 +79,8 @@ type AddOperatorParams struct {
 	force    bool
 	genSk    bool
 	keyPath  string
+	algStr   string
+	alg      nkeys.Alg
 }
 
 func (p *AddOperatorParams) SetDefaults(ctx ActionCtx) error {
@@ -259,8 +262,13 @@ func (p *AddOperatorParams) Validate(ctx ActionCtx) error {
 		return err
 	}
 
+	p.alg, err = parseSigningAlg(p.algStr, nkeys.AlgMLDSA44)
+	if err != nil {
+		return err
+	}
+
 	if p.generate {
-		p.signerKP, err = nkeys.CreateOperator()
+		p.signerKP, err = nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, p.alg)
 		if err != nil {
 			return err
 		}
@@ -338,7 +346,7 @@ func (p *AddOperatorParams) Run(ctx ActionCtx) (store.Status, error) {
 		}
 		sysAccSigner := p.signerKP
 		if p.genSk {
-			sysAccSigner, err = nkeys.CreateOperator()
+			sysAccSigner, err = nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, p.signerKP.Algorithm())
 			if err != nil {
 				return nil, err
 			}
@@ -355,7 +363,7 @@ func (p *AddOperatorParams) Run(ctx ActionCtx) (store.Status, error) {
 			if sAcc, sUsr, err = createSystemAccount(ctx, sysAccSigner); err != nil {
 				return nil, err
 			}
-			oc.SystemAccount = sAcc.PubKey
+			oc.SystemAccount = store.CanonicalKeyID(sAcc.PubKey)
 		}
 
 		p.token, err = oc.Encode(p.signerKP)
@@ -390,8 +398,8 @@ func (p *AddOperatorParams) Run(ctx ActionCtx) (store.Status, error) {
 	}
 
 	if p.generate && p.signerKP != nil {
-		pk, _ := p.signerKP.PublicKey()
-		r.AddOK("generated and stored operator key %q", pk)
+		id, _ := p.signerKP.ID()
+		r.AddOK("generated and stored operator key %q", id)
 	}
 	// not in an action ctx - storing on self-created store
 	rs, err := s.StoreClaim([]byte(p.token))
@@ -407,13 +415,17 @@ func (p *AddOperatorParams) Run(ctx ActionCtx) (store.Status, error) {
 			verb = "imported"
 		}
 		r.AddOK("%s operator %q", verb, p.name)
-		r.AddOK("When running your own nats-server, make sure they run at least version 2.2.0")
+		if p.signerKP != nil && p.signerKP.Algorithm().IsPostQuantum() {
+			r.AddOK("When running your own nats-server with post-quantum keys, make sure they support ML-DSA")
+		} else {
+			r.AddOK("When running your own nats-server, make sure they run at least version 2.2.0")
+		}
 		if sAcc != nil && sUsr != nil {
 			if skPub != "" {
-				r.AddOK("created operator signing key: %s", skPub)
+				r.AddOK("created operator signing key: %s", store.CanonicalKeyID(skPub))
 			}
-			r.AddOK("created system_account: name:SYS id:%s", sAcc.PubKey)
-			r.AddOK("created system account user: name:sys id:%s", sUsr.PubKey)
+			r.AddOK("created system_account: name:SYS id:%s", store.CanonicalKeyID(sAcc.PubKey))
+			r.AddOK("created system account user: name:sys id:%s", store.CanonicalKeyID(sUsr.PubKey))
 			r.AddOK("system account user creds file stored in %#q", AbbrevHomePaths(sUsr.CredsPath))
 		}
 	}

@@ -37,6 +37,7 @@ func createEditOperatorCmd() *cobra.Command {
 		},
 	}
 	params.signingKeys.BindFlags("sk", "", nkeys.PrefixByteOperator, cmd)
+	cmd.Flags().StringVar(&params.algStr, "alg", "", signingAlgUsage)
 	cmd.Flags().StringSliceVarP(&params.rmSigningKeys, "rm-sk", "", nil, "remove signing key - comma separated list or option can be specified multiple times")
 	cmd.Flags().StringSliceVarP(&params.tags, "tag", "", nil, "add tags for user - comma separated list or option can be specified multiple times")
 	cmd.Flags().StringSliceVarP(&params.rmTags, "rm-tag", "", nil, "remove tag - comma separated list or option can be specified multiple times")
@@ -67,6 +68,7 @@ type EditOperatorParams struct {
 	rmServiceURLs []string
 	signingKeys   SigningKeysParams
 	rmSigningKeys []string
+	algStr        string
 	reqSk         bool
 }
 
@@ -92,15 +94,16 @@ func (p *EditOperatorParams) Load(ctx ActionCtx) error {
 		return fmt.Errorf("no operator %q found", name)
 	}
 
-	d, err := ctx.StoreCtx().Store.Read(store.JwtName(name))
+	oc, err := ctx.StoreCtx().Store.ReadOperatorClaim()
 	if err != nil {
 		return err
 	}
 
-	oc, err := jwt.DecodeOperatorClaims(string(d))
+	alg, err := parseSigningAlg(p.algStr, signingAlgFromKey(oc.Subject))
 	if err != nil {
 		return err
 	}
+	p.signingKeys.SetAlg(alg)
 
 	if p.asu == "" {
 		p.asu = oc.AccountServerURL
@@ -190,7 +193,7 @@ func (p *EditOperatorParams) PostInteractive(ctx ActionCtx) error {
 
 func (p *EditOperatorParams) setSystemAccount(ctx ActionCtx) error {
 	if p.sysAcc != "" {
-		if !nkeys.IsValidPublicAccountKey(p.sysAcc) {
+		if !store.IsPublicKey(nkeys.PrefixByteAccount, p.sysAcc) {
 			if acc, err := ctx.StoreCtx().Store.ReadAccountClaim(p.sysAcc); err != nil {
 				return err
 			} else {
@@ -209,6 +212,8 @@ func (p *EditOperatorParams) setSystemAccount(ctx ActionCtx) error {
 				}
 				p.sysAcc = acc.Subject
 			}
+		} else {
+			p.sysAcc = store.CanonicalKeyID(p.sysAcc)
 		}
 	}
 	return nil
@@ -271,16 +276,30 @@ func (p *EditOperatorParams) Run(ctx ActionCtx) (store.Status, error) {
 	if err = p.GenericClaimsParams.Run(ctx, p.claim, r); err != nil {
 		return nil, err
 	}
-	keys, _ := p.signingKeys.PublicKeys()
+	keys, err := p.signingKeys.PublicKeys()
+	if err != nil {
+		return nil, err
+	}
 	if len(keys) > 0 {
 		p.claim.SigningKeys.Add(keys...)
 		for _, k := range keys {
-			r.AddOK("added signing key %q", k)
+			r.AddOK("added signing key %q", store.CanonicalKeyID(k))
 		}
 	}
-	p.claim.SigningKeys.Remove(p.rmSigningKeys...)
-	for _, k := range p.rmSigningKeys {
-		r.AddOK("removed signing key %q", k)
+	for _, rm := range p.rmSigningKeys {
+		rmID := store.CanonicalKeyID(rm)
+		var toRemove []string
+		for _, existing := range p.claim.SigningKeys {
+			if existing == rm || store.CanonicalKeyID(existing) == rmID {
+				toRemove = append(toRemove, existing)
+			}
+		}
+		if len(toRemove) > 0 {
+			p.claim.SigningKeys.Remove(toRemove...)
+		} else {
+			p.claim.SigningKeys.Remove(rm)
+		}
+		r.AddOK("removed signing key %q", rmID)
 	}
 
 	if p.claim.StrictSigningKeyUsage != p.reqSk {

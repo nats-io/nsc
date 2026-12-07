@@ -118,8 +118,9 @@ func (p *DeleteImportParams) Load(ctx ActionCtx) error {
 	}
 	// if we have more than one, both the subject and src account must match
 	if count > 1 {
+		srcID := store.CanonicalKeyID(p.srcAccount)
 		for i, e := range p.claim.Imports {
-			if string(e.Subject) == p.subject && p.srcAccount == e.Account {
+			if string(e.Subject) == p.subject && (p.srcAccount == e.Account || srcID == e.Account) {
 				p.index = i
 				break
 			}

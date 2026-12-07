@@ -17,7 +17,6 @@ import (
 	"os"
 	"testing"
 
-	"github.com/nats-io/jwt/v2"
 	"github.com/stretchr/testify/require"
 )
 
@@ -135,7 +134,7 @@ func Test_DeleteManagedAccountRequiresForceAndExpires(t *testing.T) {
 	token := m[ac.Subject]
 	require.NotNil(t, token)
 
-	eac, err := jwt.DecodeAccountClaims(string(token))
+	eac, err := ts.Store.DecodeAccountClaims(string(token))
 	require.NoError(t, err)
 	require.NotZero(t, eac.Expires)
 	require.Len(t, eac.Revocations, 1)

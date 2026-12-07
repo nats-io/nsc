@@ -18,7 +18,6 @@ import (
 
 	"github.com/nats-io/nkeys"
 	"github.com/nats-io/nsc/v2/cmd/store"
-	"github.com/nats-io/nsc/v2/internal/fips"
 	"github.com/spf13/cobra"
 )
 
@@ -40,6 +39,7 @@ func createGenerateNKeyCmd() *cobra.Command {
 	cmd.Flags().BoolVarP(&params.account.generate, "account", "a", false, "account")
 	cmd.Flags().BoolVarP(&params.user.generate, "user", "u", false, "user")
 	cmd.Flags().BoolVarP(&params.curve.generate, "curve", "x", false, "curve")
+	cmd.Flags().StringVar(&params.alg, "alg", "", anyAlgUsage)
 	cmd.Flags().BoolVarP(&params.store, "store", "S", false, "store in the keystore")
 
 	return cmd
@@ -54,6 +54,7 @@ type GenerateNKeysParam struct {
 	account  KP
 	user     KP
 	curve    KP
+	alg      string
 	store    bool
 }
 
@@ -78,12 +79,12 @@ func (e *KP) kind() string {
 	return ""
 }
 
-func (e *KP) Generate() error {
-	if e.prefix == nkeys.PrefixByteCurve && fips.Enforced() {
-		return fips.DisabledError("nsc generate nkey --curve", "X25519")
+func (e *KP) Generate(algStr string) error {
+	alg, err := parseAlgForPrefix(e.prefix, algStr, nkeys.AlgUnknown)
+	if err != nil {
+		return err
 	}
-	var err error
-	e.kp, err = nkeys.CreatePair(e.prefix)
+	e.kp, err = createPairWithAlg(e.prefix, alg, "nsc generate nkey --curve")
 	return err
 }
 
@@ -133,6 +134,13 @@ func (p *GenerateNKeysParam) PostInteractive(ctx ActionCtx) error {
 }
 
 func (p *GenerateNKeysParam) Validate(ctx ActionCtx) error {
+	for _, j := range []*KP{&p.operator, &p.account, &p.user, &p.curve} {
+		if j.generate {
+			if _, err := parseAlgForPrefix(j.prefix, p.alg, nkeys.AlgUnknown); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
@@ -142,7 +150,7 @@ func (p *GenerateNKeysParam) Run(ctx ActionCtx) (store.Status, error) {
 	jobs = append(jobs, &p.operator, &p.account, &p.user, &p.curve)
 	for _, j := range jobs {
 		if j.generate {
-			if err := j.Generate(); err != nil {
+			if err := j.Generate(p.alg); err != nil {
 				return nil, err
 			}
 			if p.store {

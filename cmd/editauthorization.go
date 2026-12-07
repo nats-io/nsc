@@ -33,6 +33,7 @@ type EditAccountCalloutParams struct {
 	RmAllowedAccounts []string
 	XKey              SigningKeysParams
 	RmXKey            bool
+	algStr            string
 	claim             *jwt.AccountClaims
 }
 
@@ -56,6 +57,7 @@ func createEditAuthorizationCallout() *cobra.Command {
 	cmd.Flags().StringSliceVarP(&params.RmAllowedAccounts, "rm-allowed-account", "", nil, "removes an account public key or the '*' wildcard that the authorization service can bind authorized users to")
 	cmd.Flags().BoolVarP(&params.RmXKey, "rm-curve", "", false, "remove curve encryption target")
 	params.XKey.BindFlags("curve", "x", nkeys.PrefixByteCurve, cmd)
+	cmd.Flags().StringVar(&params.algStr, "alg", "", curveAlgUsage)
 	params.AccountContextParams.BindFlags(cmd)
 
 	return cmd
@@ -103,6 +105,13 @@ func (p *EditAccountCalloutParams) Load(ctx ActionCtx) error {
 		return err
 	}
 
+	defaultCurveAlg := curveAlgForSigningAlg(signingAlgFromKey(p.claim.Subject))
+	alg, err := parseCurveAlg(p.algStr, defaultCurveAlg)
+	if err != nil {
+		return err
+	}
+	p.XKey.SetAlg(alg)
+
 	return nil
 }
 
@@ -110,9 +119,12 @@ func (p *EditAccountCalloutParams) PostInteractive(_ ActionCtx) error {
 	return nil
 }
 
-// toPublicKey resolves the public and checks the key for proper type
+// toPublicKey resolves the canonical key ID and checks the key for proper type
 func toPublicKey(s string, kind nkeys.PrefixByte) (string, error) {
 	if s == jwt.AnyAccount {
+		return s, nil
+	}
+	if store.IsKeyID(kind, s) {
 		return s, nil
 	}
 	kp, err := store.ResolveKey(s)
@@ -125,7 +137,7 @@ func toPublicKey(s string, kind nkeys.PrefixByte) (string, error) {
 	if err := nkeys.CompatibleKeyPair(kp, kind); err != nil {
 		return "", fmt.Errorf("%q is not a valid %s key", s, kind)
 	}
-	return kp.PublicKey()
+	return kp.ID()
 }
 
 func (p *EditAccountCalloutParams) Validate(ctx ActionCtx) error {
@@ -224,7 +236,7 @@ func (p *EditAccountCalloutParams) Run(ctx ActionCtx) (store.Status, error) {
 			old := p.claim.Account.Authorization.XKey
 			if old != "" {
 				p.claim.Account.Authorization.XKey = ""
-				curveReport = append(curveReport, fmt.Sprintf("removed %s curve key", old))
+				curveReport = append(curveReport, fmt.Sprintf("removed %s curve key", store.CanonicalKeyID(old)))
 			} else {
 				curveReport = append(curveReport, "remove curve key didn't do anything as the curve key was not set")
 			}
@@ -239,7 +251,7 @@ func (p *EditAccountCalloutParams) Run(ctx ActionCtx) (store.Status, error) {
 				return nil, errors.New("only one curve key can be specified")
 			}
 			p.claim.Authorization.XKey = ckeys[0]
-			curveReport = append(curveReport, fmt.Sprintf("set curve key %s", ckeys[0]))
+			curveReport = append(curveReport, fmt.Sprintf("set curve key %s", store.CanonicalKeyID(ckeys[0])))
 		}
 
 	} else {

@@ -261,14 +261,9 @@ func SeedNKeyValidatorMatching(pukeys []string, kinds ...nkeys.PrefixByte) cli.V
 			return fmt.Errorf("specified key is not valid for any of %v", kindNames)
 		}
 
-		pk, err := nk.PublicKey()
-		if err != nil {
-			return fmt.Errorf("error extracting public key: %v", err)
-		}
-
 		found := false
 		for _, k := range pukeys {
-			if k == pk {
+			if store.Match(k, nk) {
 				found = true
 				break
 			}
@@ -469,18 +464,18 @@ func IsResolverURL(u string) bool {
 }
 
 func ValidSigner(kp nkeys.KeyPair, signers []string) (bool, error) {
-	pk, err := kp.PublicKey()
-	if err != nil {
+	if kp == nil {
+		return false, nil
+	}
+	if _, err := kp.ID(); err != nil {
 		return false, err
 	}
-	ok := false
 	for _, v := range signers {
-		if pk == v {
-			ok = true
-			break
+		if store.Match(v, kp) {
+			return true, nil
 		}
 	}
-	return ok, nil
+	return false, nil
 }
 
 func GetOperatorSigners(ctx ActionCtx) ([]string, error) {
