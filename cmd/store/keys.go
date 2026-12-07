@@ -203,7 +203,7 @@ func (k *KeyStore) MaybeStoreUserCreds(account string, user string, data []byte)
 		return "", fmt.Errorf("unable to store user creds file - error reading creds data: %w", err)
 	}
 
-	pk, err := kp.PublicKey()
+	pk, err := kp.ID()
 	if err != nil {
 		return "", fmt.Errorf("unable to get the public key from the seed in the creds: %w", err)
 	}
@@ -225,12 +225,26 @@ func (k *KeyStore) MaybeStoreUserCreds(account string, user string, data []byte)
 	return fp, os.WriteFile(fp, data, 0600)
 }
 
+// CanonicalKeyID normalizes a full encoded NKey public key to its canonical short ID.
+// For classical Ed25519/X25519 keys this returns the key unchanged; for post-quantum
+// full public keys it derives the short hash ID. If pubkey is already a canonical ID
+// or is not a full public key, it is returned unchanged.
+func CanonicalKeyID(pubkey string) string {
+	if pubkey == "" {
+		return ""
+	}
+	if id, err := nkeys.IDFromPublicKey(pubkey); err == nil {
+		return id
+	}
+	return pubkey
+}
+
 func keypath(kp nkeys.KeyPair) (string, error) {
-	pk, err := kp.PublicKey()
+	id, err := kp.ID()
 	if err != nil {
 		return "", err
 	}
-	return GetKeyPath(pk), nil
+	return GetKeyPath(id), nil
 }
 
 func makeKeyStore(dir string) error {
@@ -254,9 +268,13 @@ func GetKeyPath(pubkey string) string {
 	if pubkey == "" {
 		return ""
 	}
-	kind := pubkey[0:1]
-	shard := pubkey[1:3]
-	return filepath.Join(GetKeysDir(), KeysDir, kind, shard, fmt.Sprintf("%s%s", pubkey, NKeyExtension))
+	id := CanonicalKeyID(pubkey)
+	if len(id) < 3 {
+		return ""
+	}
+	kind := id[0:1]
+	shard := id[1:3]
+	return filepath.Join(GetKeysDir(), KeysDir, kind, shard, fmt.Sprintf("%s%s", id, NKeyExtension))
 }
 
 func (k *KeyStore) GetKeyPair(pubkey string) (nkeys.KeyPair, error) {
@@ -281,6 +299,12 @@ func (k *KeyStore) GetSeed(pubkey string) (string, error) {
 }
 
 func (k *KeyStore) getPublicKey(kp nkeys.KeyPair, err error) (string, error) {
+	if err != nil {
+		return "", err
+	}
+	if kp == nil {
+		return "", errors.New("key not found")
+	}
 	return kp.PublicKey()
 }
 
@@ -390,15 +414,17 @@ func (k *KeyStore) Read(path string) (nkeys.KeyPair, error) {
 }
 
 func Match(pubkey string, kp nkeys.KeyPair) bool {
+	if kp == nil || pubkey == "" {
+		return false
+	}
+	if id, err := kp.ID(); err == nil && (pubkey == id || CanonicalKeyID(pubkey) == id) {
+		return true
+	}
 	pk, err := kp.PublicKey()
 	if err != nil {
 		return false
 	}
-	if pubkey != pk {
-		return false
-	}
-
-	return true
+	return pubkey == pk
 }
 
 func dataFromFile(path string) ([]byte, error) {
@@ -461,11 +487,14 @@ type NKeyFactory func() (nkeys.KeyPair, error)
 type KeyTypeFn func(string) bool
 
 func KeyPairTypeOk(kind nkeys.PrefixByte, kp nkeys.KeyPair) bool {
-	d, _ := kp.PublicKey()
-	return IsPublicKey(kind, d)
+	if kp == nil {
+		return false
+	}
+	return nkeys.CompatibleKeyPair(kp, kind) == nil
 }
 
-func IsPublicKey(kind nkeys.PrefixByte, key string) bool {
+// IsFullPublicKey reports whether key is a valid encoded full public key of the given kind.
+func IsFullPublicKey(kind nkeys.PrefixByte, key string) bool {
 	var f KeyTypeFn
 	switch kind {
 	case nkeys.PrefixByteAccount:
@@ -486,34 +515,64 @@ func IsPublicKey(kind nkeys.PrefixByte, key string) bool {
 	return f(key)
 }
 
+// IsKeyID reports whether key is a valid canonical key ID of the given kind
+// (an Ed25519/X25519 public key or a post-quantum hash ID).
+func IsKeyID(kind nkeys.PrefixByte, key string) bool {
+	var f KeyTypeFn
+	switch kind {
+	case nkeys.PrefixByteAccount:
+		f = nkeys.IsValidAccountID
+	case nkeys.PrefixByteCluster:
+		f = nkeys.IsValidClusterID
+	case nkeys.PrefixByteOperator:
+		f = nkeys.IsValidOperatorID
+	case nkeys.PrefixByteServer:
+		f = nkeys.IsValidServerID
+	case nkeys.PrefixByteUser:
+		f = nkeys.IsValidUserID
+	case nkeys.PrefixByteCurve:
+		f = nkeys.IsValidCurveID
+	default:
+		return false
+	}
+	return f(key)
+}
+
+// IsPublicKey reports whether key is either a valid full public key or a valid
+// canonical key ID of the given kind.
+func IsPublicKey(kind nkeys.PrefixByte, key string) bool {
+	return IsFullPublicKey(kind, key) || IsKeyID(kind, key)
+}
+
+// PubKeyType returns the role prefix of a valid full public key or canonical key ID.
 func PubKeyType(pk string) (nkeys.PrefixByte, error) {
-	if nkeys.IsValidPublicOperatorKey(pk) {
+	if nkeys.IsValidPublicOperatorKey(pk) || nkeys.IsValidOperatorID(pk) {
 		return nkeys.PrefixByteOperator, nil
 	}
-	if nkeys.IsValidPublicAccountKey(pk) {
+	if nkeys.IsValidPublicAccountKey(pk) || nkeys.IsValidAccountID(pk) {
 		return nkeys.PrefixByteAccount, nil
 	}
-	if nkeys.IsValidPublicClusterKey(pk) {
+	if nkeys.IsValidPublicClusterKey(pk) || nkeys.IsValidClusterID(pk) {
 		return nkeys.PrefixByteCluster, nil
 	}
-	if nkeys.IsValidPublicServerKey(pk) {
+	if nkeys.IsValidPublicServerKey(pk) || nkeys.IsValidServerID(pk) {
 		return nkeys.PrefixByteServer, nil
 	}
-	if nkeys.IsValidPublicUserKey(pk) {
+	if nkeys.IsValidPublicUserKey(pk) || nkeys.IsValidUserID(pk) {
 		return nkeys.PrefixByteUser, nil
 	}
-	if nkeys.IsValidPublicCurveKey(pk) {
+	if nkeys.IsValidPublicCurveKey(pk) || nkeys.IsValidCurveID(pk) {
 		return nkeys.PrefixByteCurve, nil
 	}
 	return 0, fmt.Errorf("unsupported key type")
 }
 
 func KeyType(kp nkeys.KeyPair) (nkeys.PrefixByte, error) {
-	pk, err := kp.PublicKey()
+	id, err := kp.ID()
 	if err != nil {
 		return 0, err
 	}
-	return PubKeyType(pk)
+	return PubKeyType(id)
 }
 
 func dirExists(fp string) (bool, error) {
@@ -580,14 +639,14 @@ func migrateKey(src string, to string) (string, error) {
 			return "", fmt.Errorf("error processing %#q: %w", src, err)
 		}
 
-		pk, err := kp.PublicKey()
+		id, err := kp.ID()
 		if err != nil {
 			return "", fmt.Errorf("error processing %#q: %v", src, err)
 		}
-		kind := pk[0:1]
-		shard := pk[1:3]
+		kind := id[0:1]
+		shard := id[1:3]
 
-		fp := filepath.Join(to, "keys", kind, shard, fmt.Sprintf("%s%s", pk, NKeyExtension))
+		fp := filepath.Join(to, "keys", kind, shard, fmt.Sprintf("%s%s", id, NKeyExtension))
 		if err := MaybeMakeDir(filepath.Dir(fp)); err != nil {
 			return "", err
 		}

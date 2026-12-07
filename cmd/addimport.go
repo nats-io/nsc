@@ -363,7 +363,7 @@ func (p *AddImportParams) Load(ctx ActionCtx) error {
 	return nil
 }
 
-func (p *AddImportParams) initFromActivation(_ ActionCtx) error {
+func (p *AddImportParams) initFromActivation(ctx ActionCtx) error {
 	var err error
 	if p.token == nil {
 		p.token, err = p.loadImport()
@@ -372,7 +372,15 @@ func (p *AddImportParams) initFromActivation(_ ActionCtx) error {
 		}
 	}
 
-	ac, err := jwt.DecodeActivationClaims(string(p.token))
+	ac, err := ctx.StoreCtx().Store.DecodeActivationClaims(string(p.token), "")
+	if err != nil && errors.Is(err, jwt.ErrIssuerKeyRequired) {
+		if ut, perr := jwt.ParseUnverified(string(p.token)); perr == nil {
+			if uac, ok := ut.UnverifiedClaims().(*jwt.ActivationClaims); ok {
+				ac = uac
+				err = nil
+			}
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -390,7 +398,7 @@ func (p *AddImportParams) initFromActivation(_ ActionCtx) error {
 	if ac.IssuerAccount != "" {
 		p.srcAccount.publicKey = ac.IssuerAccount
 	}
-	if ac.Subject != "public" && p.claim.Subject != ac.Subject {
+	if ac.Subject != "public" && !p.claim.HasAccountID(ac.Subject) {
 		return fmt.Errorf("activation is not intended for this account - it is for %q", ac.Subject)
 	}
 	return nil
@@ -514,7 +522,7 @@ func (p *AddImportParams) Run(ctx ActionCtx) (store.Status, error) {
 		return nil, err
 	}
 
-	ac, err := jwt.DecodeAccountClaims(token)
+	ac, err := ctx.StoreCtx().Store.DecodeAccountClaims(token)
 	if err != nil {
 		return nil, err
 	}

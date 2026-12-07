@@ -169,7 +169,7 @@ func getSystemAccountUser(ctx ActionCtx, sysAccName, sysAccUserName, allowSub st
 			sysAccKp, err := ctx.StoreCtx().KeyStore.GetKeyPair(key)
 			if sysAccKp != nil && err == nil {
 				defer sysAccKp.Wipe()
-				tmpUsrKp, err := nkeys.CreateUser()
+				tmpUsrKp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, sysAccKp.Algorithm())
 				if err == nil {
 					tmpUsrPub, err := tmpUsrKp.PublicKey()
 					if err == nil {
@@ -353,7 +353,7 @@ func (p *PushCmdParams) Validate(ctx ActionCtx) error {
 				return err
 			}
 
-			ac, err := jwt.DecodeAccountClaims(string(raw))
+			ac, err := ctx.StoreCtx().Store.DecodeAccountClaims(string(raw))
 			if err != nil {
 				return fmt.Errorf("unable to push account %q: %v", v, err)
 			}
@@ -373,12 +373,14 @@ func (p *PushCmdParams) Validate(ctx ActionCtx) error {
 		if p.prune || p.diff {
 			return errors.New("--prune/--diff and --account-removal <account> are mutually exclusive")
 		}
-		if !nkeys.IsValidPublicAccountKey(p.removeAcc) {
+		if !store.IsPublicKey(nkeys.PrefixByteAccount, p.removeAcc) {
 			if acc, err := ctx.StoreCtx().Store.ReadAccountClaim(p.removeAcc); err != nil {
 				return err
 			} else {
 				p.removeAcc = acc.Subject
 			}
+		} else {
+			p.removeAcc = store.CanonicalKeyID(p.removeAcc)
 		}
 	} else if p.prune && p.diff {
 		return errors.New("--prune and --diff are mutually exclusive")
@@ -481,7 +483,7 @@ func sendDeleteRequest(ctx ActionCtx, nc *nats.Conn, timeout int, report *store.
 	}
 	defer okp.Wipe()
 
-	opPk, err := okp.PublicKey()
+	opPk, err := okp.ID()
 	if err != nil {
 		report.AddError("Error decoding the operator public key (err:%v)", err)
 		return
@@ -514,11 +516,14 @@ func sendDeleteRequest(ctx ActionCtx, nc *nats.Conn, timeout int, report *store.
 
 func createMapping(ctx ActionCtx, rep *store.Report, accountList []string) (map[string]string, error) {
 	mapping := make(map[string]string)
+	var claims []*jwt.AccountClaims
+	var claimNames []string
 	for _, name := range accountList {
 		if claim, err := ctx.StoreCtx().Store.ReadAccountClaim(name); err != nil {
-			if err.(*store.ResourceErr).Err != store.ErrNotExist {
-				if nkeys.IsValidPublicAccountKey(name) {
-					mapping[name] = name
+			var re *store.ResourceErr
+			if errors.As(err, &re) && re.Err != store.ErrNotExist {
+				if store.IsPublicKey(nkeys.PrefixByteAccount, name) {
+					mapping[store.CanonicalKeyID(name)] = name
 					continue
 				}
 			}
@@ -526,6 +531,17 @@ func createMapping(ctx ActionCtx, rep *store.Report, accountList []string) (map[
 			return nil, err // this is a hard error, if we cant create a mapping because of it we'd end up deleting
 		} else {
 			mapping[claim.Subject] = name
+			claims = append(claims, claim)
+			claimNames = append(claimNames, name)
+		}
+	}
+	for i, claim := range claims {
+		for _, pred := range claim.Predecessors {
+			if pred.Account != "" {
+				if _, exists := mapping[pred.Account]; !exists {
+					mapping[pred.Account] = claimNames[i]
+				}
+			}
 		}
 	}
 	return mapping, nil
@@ -652,7 +668,7 @@ func (p *PushCmdParams) pushAccount(n string, ctx ActionCtx) (store.Status, erro
 	if err != nil {
 		return nil, err
 	}
-	c, err := jwt.DecodeAccountClaims(string(raw))
+	c, err := ctx.StoreCtx().Store.DecodeAccountClaims(string(raw))
 	if err != nil {
 		return nil, err
 	}

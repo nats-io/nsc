@@ -1,6 +1,6 @@
 module github.com/nats-io/nsc/v2
 
-go 1.26.0
+go 1.27.0
 
 require (
 	github.com/blang/semver v3.5.1+incompatible
@@ -8,10 +8,10 @@ require (
 	github.com/dustin/go-humanize v1.1.0
 	github.com/mitchellh/go-homedir v1.1.0
 	github.com/nats-io/cliprompts/v2 v2.0.0
-	github.com/nats-io/jwt/v2 v2.8.3
-	github.com/nats-io/nats-server/v2 v2.15.3
+	github.com/nats-io/jwt/v2 v2.8.4-0.20261207132229-c7aa4ec7e3e5
+	github.com/nats-io/nats-server/v2 v2.15.1-0.20261207133258-34638c0ebd9c
 	github.com/nats-io/nats.go v1.56.0
-	github.com/nats-io/nkeys v0.4.17
+	github.com/nats-io/nkeys v0.4.19-0.20261205143250-03ad4d12de88
 	github.com/nats-io/nuid v1.0.1
 	github.com/rhysd/go-github-selfupdate v1.2.3
 	github.com/spf13/cobra v1.10.2

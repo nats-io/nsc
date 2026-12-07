@@ -420,13 +420,13 @@ func MakeTempDir(t *testing.T) string {
 }
 
 func StoreKey(t *testing.T, kp nkeys.KeyPair, dir string) string {
-	p, err := kp.PublicKey()
+	id, err := kp.ID()
 	require.NoError(t, err)
 
 	s, err := kp.Seed()
 	require.NoError(t, err)
 
-	fp := filepath.Join(dir, string(p)+".nk")
+	fp := filepath.Join(dir, id+".nk")
 	err = os.WriteFile(fp, s, 0600)
 	require.NoError(t, err)
 	return fp
@@ -509,25 +509,19 @@ func (ts *TestStore) GetAccountKeyPath(t *testing.T, name string) string {
 func (ts *TestStore) GetOperatorPublicKey(t *testing.T) string {
 	oc, err := ts.Store.ReadOperatorClaim()
 	require.NoError(t, err)
-	pk, err := ts.KeyStore.GetPublicKey(oc.Subject)
-	require.NoError(t, err)
-	return pk
+	return oc.Subject
 }
 
 func (ts *TestStore) GetAccountPublicKey(t *testing.T, name string) string {
 	sc, err := ts.Store.ReadAccountClaim(name)
 	require.NoError(t, err)
-	pk, err := ts.KeyStore.GetPublicKey(sc.Subject)
-	require.NoError(t, err)
-	return pk
+	return sc.Subject
 }
 
 func (ts *TestStore) GetUserPublicKey(t *testing.T, account string, name string) string {
 	sc, err := ts.Store.ReadUserClaim(account, name)
 	require.NoError(t, err)
-	pk, err := ts.KeyStore.GetPublicKey(sc.Subject)
-	require.NoError(t, err)
-	return pk
+	return sc.Subject
 }
 
 func (ts *TestStore) GetUserSeedKey(t *testing.T, account string, name string) string {
@@ -716,24 +710,26 @@ func Test_Util(t *testing.T) {
 
 	oc, err := ts.Store.ReadOperatorClaim()
 	require.NoError(t, err)
-	pk, _ := ts.OperatorKey.PublicKey()
-	require.Equal(t, pk, oc.Subject)
+	id, _ := ts.OperatorKey.ID()
+	require.Equal(t, id, oc.Subject)
 
 	ts.AddAccount(t, "A")
 	ac, err := ts.Store.ReadAccountClaim("A")
 	require.NoError(t, err)
 	require.Equal(t, oc.Subject, ac.Issuer)
 
-	_, pk, kp := CreateOperatorKey(t)
+	_, _, kp := CreateOperatorKey(t)
+	id2, err := kp.ID()
+	require.NoError(t, err)
 	ts.AddOperatorWithKey(t, "OO", kp)
 	oc2, err := ts.Store.ReadOperatorClaim()
 	require.NoError(t, err)
-	require.Equal(t, pk, oc2.Subject)
+	require.Equal(t, id2, oc2.Subject)
 
 	ts.AddAccount(t, "AA")
 	ac2, err := ts.Store.ReadAccountClaim("AA")
 	require.NoError(t, err)
-	require.Equal(t, pk, ac2.Issuer)
+	require.Equal(t, id2, ac2.Issuer)
 }
 
 type TasOpts struct {
@@ -744,6 +740,8 @@ type TasOpts struct {
 func RunTestAccountServerWithOperatorKP(t *testing.T, okp nkeys.KeyPair, opts TasOpts) (*httptest.Server, map[string][]byte) {
 	storage := make(map[string][]byte)
 	opk, err := okp.PublicKey()
+	require.NoError(t, err)
+	oid, err := okp.ID()
 	require.NoError(t, err)
 
 	tas := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -785,14 +783,36 @@ func RunTestAccountServerWithOperatorKP(t *testing.T, okp nkeys.KeyPair, opts Ta
 				return
 			}
 
-			ac, err := jwt.DecodeAccountClaims(string(body))
+			ut, err := jwt.ParseUnverified(string(body))
 			if err != nil {
 				errHandler(w, err)
 				return
 			}
+			var claims jwt.Claims
+			if ut.Issuer() == oid {
+				claims, err = ut.VerifyWithKey(opk)
+			} else {
+				claims, err = ut.Verify(nil)
+				if err != nil && ut.Type() == jwt.AccountClaim {
+					if uac, ok := ut.UnverifiedClaims().(*jwt.AccountClaims); ok {
+						if pub, found := uac.ResolveKey(ut.Issuer()); found {
+							claims, err = ut.VerifyWithKey(pub)
+						}
+					}
+				}
+			}
+			if err != nil {
+				errHandler(w, err)
+				return
+			}
+			ac, isAcc := claims.(*jwt.AccountClaims)
+			if !isAcc {
+				errHandler(w, fmt.Errorf("not an account claim"))
+				return
+			}
 
 			ok := false
-			if ac.Claims().IsSelfSigned() || ac.Issuer == opk {
+			if ac.Claims().IsSelfSigned() || ac.Issuer == oid {
 				ok = true
 			} else {
 				ok = ac.SigningKeys.Contains(ac.Issuer)
@@ -833,9 +853,14 @@ func RunTestAccountServerWithOperatorKP(t *testing.T, okp nkeys.KeyPair, opts Ta
 				return
 			}
 
-			ac, err := jwt.DecodeActivationClaims(string(body))
+			ut, err := jwt.ParseUnverified(string(body))
 			if err != nil {
 				errHandler(w, err)
+				return
+			}
+			ac, isAct := ut.UnverifiedClaims().(*jwt.ActivationClaims)
+			if !isAct {
+				errHandler(w, fmt.Errorf("not activation claim"))
 				return
 			}
 			hid, err := ac.HashID()

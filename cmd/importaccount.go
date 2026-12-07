@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
@@ -44,6 +45,7 @@ func createImportAccountCmd() *cobra.Command {
 	cmd.Flags().BoolVarP(&params.overwrite, "overwrite", "", false, "overwrite existing account")
 	cmd.Flags().StringVarP(&params.file, "file", "j", "", "account jwt to import")
 	cmd.Flags().BoolVarP(&params.force, "force", "", false, "import account signed by different operator")
+	cmd.Flags().StringVar(&params.issuerKey, "issuer-key", "", "full public key or seed of the foreign post-quantum operator to verify the imported account JWT")
 	return cmd
 }
 
@@ -76,7 +78,7 @@ func (p *fileImport) Load(ctx ActionCtx) (err error) {
 	if err != nil {
 		return err
 	}
-	p.content = []byte(s)
+	p.content = []byte(strings.TrimSpace(s))
 	return nil
 }
 
@@ -103,6 +105,7 @@ func (p *fileImport) Validate(xtx ActionCtx, fileEndings ...string) error {
 type ImportAccount struct {
 	SignerParams
 	fileImport
+	issuerKey string
 }
 
 func (p *ImportAccount) SetDefaults(ctx ActionCtx) error {
@@ -136,35 +139,89 @@ func (p *ImportAccount) Validate(ctx ActionCtx) error {
 func (p *ImportAccount) Run(ctx ActionCtx) (store.Status, error) {
 	r := store.NewDetailedReport(true)
 	theJWT := p.content
-	claim, err := jwt.DecodeAccountClaims(string(theJWT))
+	var claim *jwt.AccountClaims
+	var err error
+	if p.issuerKey != "" {
+		kp, kerr := store.ResolveKey(p.issuerKey)
+		if kerr != nil || kp == nil {
+			r.AddError("failed to resolve --issuer-key: %v", kerr)
+			return r, fmt.Errorf("failed to resolve --issuer-key: %v", kerr)
+		}
+		pub, perr := kp.PublicKey()
+		if perr != nil {
+			r.AddError("failed to extract public key from --issuer-key: %v", perr)
+			return r, perr
+		}
+		decoded, derr := jwt.DecodeWithKey(strings.TrimSpace(string(theJWT)), pub)
+		if derr != nil {
+			err = derr
+		} else if ac, ok := decoded.(*jwt.AccountClaims); !ok {
+			err = errors.New("not account claim")
+		} else {
+			claim = ac
+		}
+	} else {
+		claim, err = ctx.StoreCtx().Store.DecodeAccountClaims(string(theJWT))
+	}
 	if err != nil {
+		if errors.Is(err, jwt.ErrIssuerKeyRequired) {
+			err = fmt.Errorf("%w (supply --issuer-key with the foreign operator's full public key to verify before re-signing)", err)
+		}
 		r.AddError("failed to decode %#q: %v", p.file, err)
 		return r, err
 	}
 	if validateAndReport(claim, p.skip, r) {
 		return r, nil
 	}
+	var existingPrior *jwt.AccountClaims
 	if ctx.StoreCtx().Store.HasAccount(claim.Name) {
 		if !p.overwrite {
 			r.AddError("account already exists, overwrite with --overwrite")
 			return r, nil
 		}
-		if old, err := ctx.StoreCtx().Store.ReadAccountClaim(claim.Name); err != nil {
-			r.AddError("existing Account not found: %v", err)
+		old, rerr := ctx.StoreCtx().Store.ReadAccountClaim(claim.Name)
+		if rerr != nil {
+			r.AddError("existing Account not found: %v", rerr)
 			return r, nil
-		} else if old.Subject != claim.Subject {
-			r.AddError("existing Account has a name collision only and does not reference the same entity "+
-				"(Subject is %s and differs from %s). This problem needs to be resolved manually.",
-				old.Subject, claim.Subject)
-			return r, nil
+		}
+		if old.Subject != claim.Subject {
+			if len(claim.Predecessors) > 0 && claim.HasAccountID(old.Subject) {
+				existingPrior = old
+			} else {
+				r.AddError("existing Account has a name collision only and does not reference the same entity "+
+					"(Subject is %s and differs from %s). This problem needs to be resolved manually.",
+					old.Subject, claim.Subject)
+				return r, nil
+			}
 		}
 	}
 	sameOperator := false
 	keys, _ := ctx.StoreCtx().GetOperatorKeys()
 	for _, key := range keys {
-		if key == claim.Issuer {
+		if store.CanonicalKeyID(key) == claim.Issuer {
 			sameOperator = true
 			break
+		}
+	}
+	var sysOp *jwt.OperatorClaims
+	var sysOpPrimaryKP nkeys.KeyPair
+	if !ctx.StoreCtx().Store.IsManaged() && len(claim.Predecessors) > 0 {
+		if op, oerr := ctx.StoreCtx().Store.ReadOperatorClaim(); oerr == nil && op != nil &&
+			op.SystemAccount != "" && op.SystemAccount != claim.Subject && claim.HasAccountID(op.SystemAccount) {
+			opPrimaryKP := p.signerKP
+			if !store.Match(op.Subject, opPrimaryKP) {
+				opPrimaryKP, _ = ctx.StoreCtx().KeyStore.GetKeyPair(op.Subject)
+			}
+			if opPrimaryKP == nil {
+				r.AddError("importing rolled system account %q requires operator primary private key %q in keystore", claim.Name, op.Subject)
+				return r, nil
+			}
+			if _, serr := opPrimaryKP.Seed(); serr != nil {
+				r.AddError("operator primary key %q does not contain a private seed", op.Subject)
+				return r, nil
+			}
+			sysOp = op
+			sysOpPrimaryKP = opPrimaryKP
 		}
 	}
 	if ctx.StoreCtx().Store.IsManaged() {
@@ -173,6 +230,45 @@ func (p *ImportAccount) Run(ctx ActionCtx) (store.Status, error) {
 			return r, nil
 		}
 	} else if claim.IsSelfSigned() || (!sameOperator && p.force) {
+		if len(claim.Predecessors) > 0 {
+			op, oerr := ctx.StoreCtx().Store.ReadOperatorClaim()
+			if oerr != nil {
+				r.AddError("failed reading operator claim: %v", oerr)
+				return r, nil
+			}
+			now := time.Now().UTC()
+			if existingPrior != nil {
+				if _, verr := claim.VerifySuccessionFrom(existingPrior, op.Subject, now); verr != nil {
+					r.AddError("invalid rollover succession request: %v", verr)
+					return r, nil
+				}
+			} else {
+				if _, verr := claim.VerifySuccession(op.Subject, now); verr != nil {
+					r.AddError("invalid rollover succession request: %v", verr)
+					return r, nil
+				}
+			}
+			// Operator stamps LinkedAt on newly enrolled links; preserve prior operator-attested
+			// LinkedAt values when upgrading from existingPrior, and never trust self-supplied LinkedAt.
+			startIdx := 0
+			var prevLinkedAt int64
+			if existingPrior != nil && len(existingPrior.Predecessors) < len(claim.Predecessors) {
+				startIdx = len(existingPrior.Predecessors)
+				for i := 0; i < startIdx; i++ {
+					claim.Predecessors[i].LinkedAt = existingPrior.Predecessors[i].LinkedAt
+					if claim.Predecessors[i].LinkedAt > prevLinkedAt {
+						prevLinkedAt = claim.Predecessors[i].LinkedAt
+					}
+				}
+			}
+			linkedAt := now.Unix()
+			if linkedAt < prevLinkedAt {
+				linkedAt = prevLinkedAt
+			}
+			for i := startIdx; i < len(claim.Predecessors); i++ {
+				claim.Predecessors[i].LinkedAt = linkedAt
+			}
+		}
 		if ajwt, err := claim.Encode(p.signerKP); err != nil {
 			r.AddError("error during encoding of self signed account jwt: %v", err)
 			return r, nil
@@ -190,6 +286,17 @@ func (p *ImportAccount) Run(ctx ActionCtx) (store.Status, error) {
 		r.AddError("error when storing account: %v", err)
 	}
 	r.Add(sub)
+	if r.HasNoErrors() && sysOp != nil && sysOpPrimaryKP != nil {
+		sysOp.SystemAccount = claim.Subject
+		opJWT, oerr := sysOp.Encode(sysOpPrimaryKP)
+		if oerr != nil {
+			r.AddError("failed to re-sign operator jwt with updated system account: %v", oerr)
+		} else if serr := ctx.StoreCtx().Store.StoreRaw([]byte(opJWT)); serr != nil {
+			r.AddError("failed to store updated operator jwt: %v", serr)
+		} else {
+			r.AddOK("updated operator %q system_account to %s", sysOp.Name, claim.Subject)
+		}
+	}
 	if r.HasNoErrors() {
 		r.AddOK("account %s was successfully imported", claim.Name)
 	} else {

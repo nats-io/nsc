@@ -240,14 +240,16 @@ func (p *EditUserParams) Run(ctx ActionCtx) (store.Status, error) {
 		return nil, err
 	}
 
-	// extract the signer public key
-	pk, err := p.signerKP.PublicKey()
+	// extract the signer canonical ID
+	pk, err := p.signerKP.ID()
 	if err != nil {
 		return nil, err
 	}
 	// signer doesn't match - so we set IssuerAccount to the account
 	if pk != ac.Subject {
 		p.claim.IssuerAccount = ac.Subject
+	} else {
+		p.claim.IssuerAccount = ""
 	}
 
 	if err := checkUserForScope(ctx, p.AccountContextParams.Name, p.signerKP, p.claim); err != nil {

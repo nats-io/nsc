@@ -42,6 +42,7 @@ nsc edit signing-key --account <n> --sk <sk> --allow-sub <subject>,...
 	cmd.Flags().StringVarP(&params.role, "role", "", "", "role associated with the signing key scope")
 	cmd.Flags().StringVarP(&params.description, "description", "", "", "user description associated with the role")
 	params.sk.BindFlagsForOne("sk", "", nkeys.PrefixByteAccount, cmd)
+	cmd.Flags().StringVar(&params.algStr, "alg", "", signingAlgUsage)
 	params.AccountContextParams.BindFlags(cmd)
 	params.UserPermissionLimits.BindFlags(cmd)
 	return cmd
@@ -54,6 +55,7 @@ func init() {
 type EditScopedSkParams struct {
 	sk          SigningKeysParams
 	skName      string
+	algStr      string
 	role        string
 	description string
 	claim       *jwt.AccountClaims
@@ -92,6 +94,12 @@ func (p *EditScopedSkParams) Load(ctx ActionCtx) error {
 	if err != nil {
 		return err
 	}
+
+	alg, err := parseSigningAlg(p.algStr, signingAlgFromKey(p.claim.Subject))
+	if err != nil {
+		return err
+	}
+	p.sk.SetAlg(alg)
 
 	if p.sk.Empty() && p.role != "" {
 		kp := keyByRoleName(ctx.StoreCtx().KeyStore, p.claim, p.role)
@@ -133,6 +141,9 @@ func (p *EditScopedSkParams) Load(ctx ActionCtx) error {
 		}
 	}
 
+	if pub, ok := p.claim.ResolveKey(p.skName); ok && pub != p.claim.SubjectPublicKey() {
+		p.skName = pub
+	}
 	s, found := p.claim.SigningKeys.GetScope(p.skName)
 	if !found {
 		kp := keyByRoleName(ctx.StoreCtx().KeyStore, p.claim, p.skName)
@@ -220,7 +231,7 @@ func (p *EditScopedSkParams) Run(ctx ActionCtx) (store.Status, error) {
 		r.AddFromError(err)
 	}
 	if r.HasNoErrors() {
-		r.AddOK("edited signing key %q", p.skName)
+		r.AddOK("edited signing key %q", store.CanonicalKeyID(p.skName))
 	}
 	return r, nil
 }

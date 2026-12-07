@@ -235,7 +235,7 @@ func (p *ExpirationsParams) Run(ctx ActionCtx) (store.Status, error) {
 			if err != nil {
 				return nil, err
 			}
-			uc2, err := jwt.DecodeUserClaims(token)
+			uc2, err := ctx.StoreCtx().Store.DecodeUserClaims(token, a)
 			if err != nil {
 				return nil, err
 			}

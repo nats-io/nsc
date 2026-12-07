@@ -119,6 +119,7 @@ func createEditAccount() *cobra.Command {
 	cmd.Flags().IntVarP(&params.enableJetStream, "js-enable", "", -1, "enables JetStream for the specified tier")
 
 	params.signingKeys.BindFlags("sk", "", nkeys.PrefixByteAccount, cmd)
+	cmd.Flags().StringVar(&params.algStr, "alg", "", signingAlgUsage)
 	params.TimeParams.BindFlags(cmd)
 
 	cmd.Flags().StringVarP(&params.traceContextSubject, "trace-context-subject", "", "trace.messages", "sets the subject where w3c trace context information is sent. Set to \"\" to disable")
@@ -168,6 +169,7 @@ type EditAccountParams struct {
 	data                 NumberParams
 	signingKeys          SigningKeysParams
 	rmSigningKeys        []string
+	algStr               string
 	disableJetStream     bool
 	enableJetStream      int
 	traceContextSubject  string
@@ -386,6 +388,12 @@ func (p *EditAccountParams) Load(ctx ActionCtx) error {
 	if err != nil {
 		return err
 	}
+
+	alg, err := parseSigningAlg(p.algStr, signingAlgFromKey(p.claim.Subject))
+	if err != nil {
+		return err
+	}
+	p.signingKeys.SetAlg(alg)
 
 	if err = p.validJsLimitConfig(); err != nil {
 		return err
@@ -877,16 +885,19 @@ func (p *EditAccountParams) Run(ctx ActionCtx) (store.Status, error) {
 	r.ReportSum = false
 
 	var err error
-	keys, _ := p.signingKeys.PublicKeys()
+	keys, err := p.signingKeys.PublicKeys()
+	if err != nil {
+		return nil, err
+	}
 	if len(keys) > 0 {
 		p.claim.SigningKeys.Add(keys...)
 		for _, k := range keys {
-			r.AddOK("added signing key %q", k)
+			r.AddOK("added signing key %q", store.CanonicalKeyID(k))
 		}
 	}
 	p.claim.SigningKeys.Remove(p.rmSigningKeys...)
 	for _, k := range p.rmSigningKeys {
-		r.AddOK("removed signing key %q", k)
+		r.AddOK("removed signing key %q", store.CanonicalKeyID(k))
 	}
 
 	if err := p.GenericClaimsParams.Run(ctx, p.claim, r); err != nil {

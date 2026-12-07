@@ -26,8 +26,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func editAccount(t *testing.T, kp nkeys.KeyPair, d []byte, tag string) []byte {
-	ac, err := jwt.DecodeAccountClaims(string(d))
+func editAccount(t *testing.T, ts *TestStore, kp nkeys.KeyPair, d []byte, tag string) []byte {
+	ac, err := ts.Store.DecodeAccountClaims(string(d))
 	require.NoError(t, err)
 	ac.Tags.Add(tag)
 	token, err := ac.Encode(kp)
@@ -45,10 +45,10 @@ func Test_SyncAccount(t *testing.T) {
 
 	ts.AddAccount(t, "A")
 	kp := ts.GetAccountKey(t, "A")
-	pk, err := kp.PublicKey()
+	pk, err := kp.ID()
 	require.NoError(t, err)
 
-	d := editAccount(t, kp, m[pk], "test")
+	d := editAccount(t, ts, kp, m[pk], "test")
 	m[pk] = d
 
 	_, err = ExecuteCmd(createPullCmd(), []string{}...)
@@ -68,16 +68,16 @@ func Test_SyncMultipleAccount(t *testing.T) {
 
 	ts.AddAccount(t, "A")
 	kp := ts.GetAccountKey(t, "A")
-	pk, err := kp.PublicKey()
+	pk, err := kp.ID()
 	require.NoError(t, err)
-	d := editAccount(t, kp, m[pk], "test")
+	d := editAccount(t, ts, kp, m[pk], "test")
 	m[pk] = d
 
 	ts.AddAccount(t, "B")
 	kp = ts.GetAccountKey(t, "B")
-	pk, err = kp.PublicKey()
+	pk, err = kp.ID()
 	require.NoError(t, err)
-	d = editAccount(t, kp, m[pk], "test")
+	d = editAccount(t, ts, kp, m[pk], "test")
 	m[pk] = d
 
 	_, err = ExecuteCmd(createPullCmd(), []string{"--all"}...)
@@ -109,13 +109,13 @@ func Test_SyncNewer(t *testing.T) {
 
 	ts.AddAccount(t, "A")
 	kp := ts.GetAccountKey(t, "A")
-	pk, err := kp.PublicKey()
+	pk, err := kp.ID()
 	require.NoError(t, err)
 	time.Sleep(time.Second * 2)
 	// the client is supposed to update the remote server
 	// so this is really just an edge case - we save a newer
 	// one than the server has to create the issue
-	err = ts.Store.StoreRaw(editAccount(t, kp, m[pk], "test"))
+	err = ts.Store.StoreRaw(editAccount(t, ts, kp, m[pk], "test"))
 	require.NoError(t, err)
 	ac, err := ts.Store.ReadAccountClaim("A")
 	require.NoError(t, err)
@@ -171,7 +171,7 @@ func Test_SyncNewerFromNatsResolver(t *testing.T) {
 	claimOrig.Name = "acc-name"
 	theJwtToPull, err := claimOrig.Encode(opKp)
 	require.NoError(t, err)
-	os.WriteFile(dir+string(os.PathSeparator)+subj+".jwt", []byte(theJwtToPull), 0660)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, claimOrig.Subject+".jwt"), []byte(theJwtToPull), 0660))
 	ports := ts.RunServerWithConfig(t, serverconf)
 	require.NotNil(t, ports)
 	// only after server start as ports are not yet known in tests
@@ -226,7 +226,7 @@ func Test_SyncNewerFromNatsResolverWs(t *testing.T) {
 	claimOrig.Name = "acc-name"
 	theJwtToPull, err := claimOrig.Encode(opKp)
 	require.NoError(t, err)
-	os.WriteFile(dir+string(os.PathSeparator)+subj+".jwt", []byte(theJwtToPull), 0660)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, claimOrig.Subject+".jwt"), []byte(theJwtToPull), 0660))
 	ports := ts.RunServerWithConfig(t, serverconf)
 	require.NotNil(t, ports)
 	// only after server start as ports are not yet known in tests

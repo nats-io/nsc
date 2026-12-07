@@ -103,7 +103,7 @@ func TestDescribe_Activation(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, out.Out, "AA.>")
 
-	act, err := jwt.DecodeActivationClaims(token)
+	act, err := ts.Store.DecodeActivationClaims(token, "A")
 	require.NoError(t, err)
 
 	hash, err := act.HashID()

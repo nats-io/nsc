@@ -72,7 +72,7 @@ type PullJob struct {
 	PullStatus *store.Report
 }
 
-func (j *PullJob) Token() (string, error) {
+func (j *PullJob) Token(s *store.Store) (string, error) {
 	if len(j.PullStatus.Data) == 0 {
 		return "", errors.New("no data")
 	}
@@ -81,25 +81,15 @@ func (j *PullJob) Token() (string, error) {
 		return "", err
 	}
 	j.PullStatus.Data = []byte(token)
-	gc, err := jwt.DecodeGeneric(token)
+	c, err := s.DecodeClaim(token, "")
 	if err != nil {
 		return "", err
 	}
-	switch gc.ClaimType() {
-	case jwt.AccountClaim:
-		_, err := jwt.DecodeAccountClaims(token)
-		if err != nil {
-			return "", err
-		}
-		return token, nil
-	case jwt.OperatorClaim:
-		_, err := jwt.DecodeOperatorClaims(token)
-		if err != nil {
-			return "", err
-		}
+	switch c.(type) {
+	case *jwt.AccountClaims, *jwt.OperatorClaims:
 		return token, nil
 	default:
-		return "", fmt.Errorf("unsupported token type: %q", gc.ClaimType())
+		return "", fmt.Errorf("unsupported token type: %q", c.ClaimType())
 	}
 }
 
@@ -222,7 +212,7 @@ func (p *PullParams) setupJobs(ctx ActionCtx) error {
 }
 
 func (p *PullParams) maybeStoreJWT(ctx ActionCtx, sub *store.Report, token string) {
-	remoteClaim, err := jwt.DecodeGeneric(token)
+	remoteClaim, err := ctx.StoreCtx().Store.DecodeGeneric(token, "")
 	if err != nil {
 		sub.AddError("error decoding remote token: %v %s", err, token)
 		return
@@ -326,7 +316,7 @@ func (p *PullParams) Run(ctx ActionCtx) (store.Status, error) {
 			continue
 		}
 		if j.PullStatus.OK() {
-			token, _ := j.Token()
+			token, _ := j.Token(ctx.StoreCtx().Store)
 			p.maybeStoreJWT(ctx, sub, token)
 		}
 	}

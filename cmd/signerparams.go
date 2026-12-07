@@ -212,10 +212,10 @@ func (p *SignerParams) ResolveWithPriority(ctx ActionCtx, preferKey string) erro
 				}
 			}
 		}
-		// try to interpret as public key. on error try other methods
-		if nkeys.IsValidPublicKey(KeyPathFlag) {
+		// try to interpret as public key or canonical ID. on error try other methods
+		if nkeys.IsValidPublicKey(KeyPathFlag) || nkeys.IsValidID(KeyPathFlag) {
 			for _, k := range p.kind {
-				if k, err := nkeys.Decode(k, []byte(KeyPathFlag)); err == nil && k != nil {
+				if store.IsPublicKey(k, KeyPathFlag) {
 					if kp, _ := ctx.StoreCtx().KeyStore.GetKeyPair(KeyPathFlag); kp != nil {
 						p.signerKP = kp
 						return nil
@@ -242,8 +242,9 @@ func (p *SignerParams) ResolveWithPriority(ctx ActionCtx, preferKey string) erro
 	if err != nil {
 		return fmt.Errorf("error reading signers: %v", err)
 	}
+	preferID := store.CanonicalKeyID(preferKey)
 	for _, s := range signers {
-		if s == preferKey {
+		if s == preferKey || s == preferID {
 			signers = append([]string{s}, signers...)
 			break
 		}
@@ -282,7 +283,7 @@ func (p *SignerParams) ForceManagedAccountKey(ctx ActionCtx, kp nkeys.KeyPair) {
 	pk, _ := p.signerKP.PrivateKey()
 	if pk == nil {
 		// try to load it
-		pub, _ := p.signerKP.PublicKey()
+		pub, _ := p.signerKP.ID()
 		kp, err := ctx.StoreCtx().KeyStore.GetKeyPair(pub)
 		if err == nil {
 			pk, _ := kp.PrivateKey()

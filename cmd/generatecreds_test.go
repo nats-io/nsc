@@ -133,7 +133,7 @@ func TestGenerateConfig_HonorsAccount(t *testing.T) {
 	userToken, err := jwt.ParseDecoratedJWT([]byte(out.Out))
 	require.NoError(t, err)
 
-	uc, err := jwt.DecodeUserClaims(userToken)
+	uc, err := ts.Store.DecodeUserClaims(userToken, "A")
 	require.NoError(t, err)
 	require.Equal(t, "au", uc.Name)
 
@@ -142,7 +142,7 @@ func TestGenerateConfig_HonorsAccount(t *testing.T) {
 	userToken, err = jwt.ParseDecoratedJWT([]byte(out.Out))
 	require.NoError(t, err)
 
-	uc, err = jwt.DecodeUserClaims(userToken)
+	uc, err = ts.Store.DecodeUserClaims(userToken, "B")
 	require.NoError(t, err)
 	require.Equal(t, "bu", uc.Name)
 }
@@ -164,7 +164,7 @@ func TestGenerateConfig_InteractiveHonorsAccount(t *testing.T) {
 	userToken, err := jwt.ParseDecoratedJWT([]byte(stdout.Out))
 	require.NoError(t, err)
 
-	uc, err := jwt.DecodeUserClaims(userToken)
+	uc, err := ts.Store.DecodeUserClaims(userToken, "A")
 	require.NoError(t, err)
 	require.Equal(t, "au", uc.Name)
 }
