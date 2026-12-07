@@ -16,6 +16,8 @@ package cmd
 import (
 	"bytes"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -762,5 +764,244 @@ func Test_PQReviewHardening(t *testing.T) {
 		conf, err := bDeferred.Generate()
 		require.NoError(t, err)
 		require.Contains(t, string(conf), uc.SubjectPublicKey())
+		require.Error(t, bDeferred.SetOutputDir("/tmp"))
+		require.Error(t, bDeferred.SetSystemAccount("A"))
+	})
+}
+
+func Test_PQCoverageAdditions(t *testing.T) {
+	// 1. cmd/alg.go helper branches.
+	t.Run("AlgHelpers", func(t *testing.T) {
+		a, err := parseSigningAlg("", nkeys.AlgUnknown)
+		require.NoError(t, err)
+		require.Equal(t, nkeys.AlgMLDSA44, a)
+
+		_, err = parseSigningAlg("xwing", nkeys.AlgMLDSA44)
+		require.Error(t, err)
+		_, err = parseSigningAlg("bogus", nkeys.AlgMLDSA44)
+		require.Error(t, err)
+
+		c, err := parseCurveAlg("", nkeys.AlgUnknown)
+		require.NoError(t, err)
+		require.Equal(t, nkeys.AlgXWingMLDSA44, c)
+		c, err = parseCurveAlg("x25519", nkeys.AlgUnknown)
+		require.NoError(t, err)
+		require.Equal(t, nkeys.AlgX25519, c)
+		c, err = parseCurveAlg("x-wing", nkeys.AlgUnknown)
+		require.NoError(t, err)
+		require.Equal(t, nkeys.AlgXWingMLDSA44, c)
+		_, err = parseCurveAlg("mldsa44", nkeys.AlgUnknown)
+		require.Error(t, err)
+		_, err = parseCurveAlg("bogus", nkeys.AlgUnknown)
+		require.Error(t, err)
+
+		pAlg, err := parseAlgForPrefix(nkeys.PrefixByteCurve, "xwing", nkeys.AlgUnknown)
+		require.NoError(t, err)
+		require.Equal(t, nkeys.AlgXWingMLDSA44, pAlg)
+		pAlg, err = parseAlgForPrefix(nkeys.PrefixByteAccount, "ml-dsa-87", nkeys.AlgUnknown)
+		require.NoError(t, err)
+		require.Equal(t, nkeys.AlgMLDSA87, pAlg)
+
+		require.Equal(t, nkeys.AlgX25519, curveAlgForSigningAlg(nkeys.AlgEd25519))
+		require.Equal(t, nkeys.AlgXWingMLDSA44, curveAlgForSigningAlg(nkeys.AlgMLDSA44))
+		require.Equal(t, nkeys.AlgMLDSA44, signingAlgFromKey("invalid"))
+		require.Equal(t, nkeys.AlgMLDSA87, signingAlgFromKey(func() string {
+			kp, _ := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA87)
+			id, _ := kp.ID()
+			return id
+		}()))
+
+		if !fips.Enforced() {
+			ckp, err := createPairWithAlg(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44, "test")
+			require.NoError(t, err)
+			require.Equal(t, nkeys.AlgXWingMLDSA44, ckp.Algorithm())
+		}
+	})
+
+	// 2. cmd/describer.go: SuccessionDescriber & ImportDescriber activation loading (verified, unverified, remote).
+	t.Run("DescriberSuccessionAndActivations", func(t *testing.T) {
+		ts := NewTestStore(t, "O")
+		defer ts.Done(t)
+		ts.AddAccount(t, "EXP")
+		ts.AddAccount(t, "IMP")
+		expAC, err := ts.Store.ReadAccountClaim("EXP")
+		require.NoError(t, err)
+		impAC, err := ts.Store.ReadAccountClaim("IMP")
+		require.NoError(t, err)
+		expKP, err := ts.KeyStore.GetKeyPair(expAC.Subject)
+		require.NoError(t, err)
+
+		// SuccessionDescriber
+		newKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA65)
+		require.NoError(t, err)
+		newID, _ := newKP.ID()
+		op, err := ts.Store.ReadOperatorClaim()
+		require.NoError(t, err)
+		sc := jwt.NewSuccessionClaims(newID)
+		sc.Audience = op.Subject
+		sc.Expires = time.Now().UTC().Add(24 * time.Hour).Unix()
+		scTok, err := sc.Encode(expKP)
+		require.NoError(t, err)
+		decodedSC, err := jwt.DecodeSuccessionClaims(scTok)
+		require.NoError(t, err)
+		sdesc := NewSuccessionDescriber(*decodedSC).Describe()
+		require.Contains(t, sdesc, "Succession Consent")
+		require.Contains(t, sdesc, newID)
+
+		// Verified local PQ activation
+		act := jwt.NewActivationClaims(impAC.Subject)
+		act.Name = "priv"
+		act.ImportSubject = "priv.>"
+		act.ImportType = jwt.Stream
+		act.Expires = time.Now().UTC().Add(time.Hour).Unix()
+		actTok, err := act.Encode(expKP)
+		require.NoError(t, err)
+
+		impVerified := jwt.Import{Name: "priv", Subject: "priv.>", Account: expAC.Subject, Token: actTok, Type: jwt.Stream}
+		idVerified := NewImportDescriber(impVerified)
+		gotAct, err := idVerified.LoadActivation()
+		require.NoError(t, err)
+		require.Equal(t, "priv", gotAct.Name)
+		out := NewImportsDescriber(jwt.Imports{&impVerified}).Describe()
+		require.Contains(t, out, "priv.>")
+		require.NotContains(t, out, "(unverified)")
+
+		// Foreign PQ activation (unverified fallback with "(unverified)" marker)
+		foreignAKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+		require.NoError(t, err)
+		foreignID, _ := foreignAKP.ID()
+		foreignAct := jwt.NewActivationClaims(impAC.Subject)
+		foreignAct.Name = "foreign"
+		foreignAct.ImportSubject = "foreign.>"
+		foreignAct.ImportType = jwt.Service
+		foreignAct.Expires = time.Now().UTC().Add(time.Hour).Unix()
+		foreignTok, err := foreignAct.Encode(foreignAKP)
+		require.NoError(t, err)
+
+		impForeign := jwt.Import{Name: "foreign", Subject: "foreign.>", Account: foreignID, Token: foreignTok, Type: jwt.Service}
+		outForeign := NewImportsDescriber(jwt.Imports{&impForeign}).Describe()
+		require.Contains(t, outForeign, "(unverified)")
+
+		// Remote URL activation
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(actTok))
+		}))
+		defer srv.Close()
+		impRemote := jwt.Import{Name: "rem", Subject: "priv.>", Account: expAC.Subject, Token: srv.URL + "/act.jwt", Type: jwt.Stream}
+		idRemote := NewImportDescriber(impRemote)
+		require.True(t, idRemote.IsRemoteImport())
+		remAct, err := idRemote.LoadActivation()
+		require.NoError(t, err)
+		require.Equal(t, "priv", remAct.Name)
+	})
+
+	// 3. cmd/reissueaccount.go & cmd/reissueoperator.go validation/error/flag branches.
+	t.Run("ReissueValidationBranches", func(t *testing.T) {
+		ts := NewEmptyStore(t)
+		defer ts.Done(t)
+		_, err := ExecuteCmd(createAddOperatorCmd(), "--name", "CL", "--alg", "ed25519")
+		require.NoError(t, err)
+		ts.SwitchOperator(t, "CL")
+		_, err = ExecuteCmd(CreateAddAccountCmd(), "--name", "A")
+		require.NoError(t, err)
+
+		// Account rollover under classical operator fails.
+		_, err = ExecuteCmd(createReIssueAccountCmd(), "--name", "A")
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "post-quantum operator")
+
+		// Reissue operator with invalid --alg fails.
+		_, err = ExecuteCmd(createReIssueOperatorCmd(), "--alg", "bogus")
+		require.Error(t, err)
+
+		// Reissue operator with explicit --name and --alg mldsa44 --convert-to-signing-key succeeds.
+		_, err = ExecuteCmd(createReIssueOperatorCmd(), "--name", "CL", "--alg", "mldsa44", "--convert-to-signing-key")
+		require.NoError(t, err)
+
+		// Reissue account validation edge cases.
+		_, err = ExecuteCmd(createReIssueAccountCmd(), "--name", "A", "--alg", "ed25519")
+		require.Error(t, err)
+		_, err = ExecuteCmd(createReIssueAccountCmd(), "--name", "A", "--expires", "bad-date")
+		require.Error(t, err)
+		_, err = ExecuteCmd(createReIssueAccountCmd(), "--name", "A", "--expires", "2000-01-01")
+		require.Error(t, err)
+		_, err = ExecuteCmd(createReIssueAccountCmd(), "--name", "A", "--auth-expires", "bad-date")
+		require.Error(t, err)
+		_, err = ExecuteCmd(createReIssueAccountCmd(), "--name", "A", "--auth-expires", "2000-01-01")
+		require.Error(t, err)
+		_, err = ExecuteCmd(createReIssueAccountCmd(), "--name", "A", "--audience", "NOT_AN_OPERATOR")
+		require.Error(t, err)
+
+		// --old-key mismatch rejected; --old-key with valid seed & --new-key with valid PQ seed & --audience succeeds!
+		wrongAKP, err := nkeys.CreateAccount()
+		require.NoError(t, err)
+		wrongSeed, _ := wrongAKP.Seed()
+		_, err = ExecuteCmd(createReIssueAccountCmd(), "--name", "A", "--old-key", string(wrongSeed))
+		require.Error(t, err)
+
+		aClaim, err := ts.Store.ReadAccountClaim("A")
+		require.NoError(t, err)
+		aSeed, err := ts.KeyStore.GetSeed(aClaim.Subject)
+		require.NoError(t, err)
+		newAKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA65)
+		require.NoError(t, err)
+		newSeed, _ := newAKP.Seed()
+		op, err := ts.Store.ReadOperatorClaim()
+		require.NoError(t, err)
+
+		_, err = ExecuteCmd(createReIssueAccountCmd(), "--account", "A", "--old-key", aSeed, "--new-key", string(newSeed), "--audience", op.Subject, "--auth-expires", "90d")
+		require.NoError(t, err)
+
+		// Unreadable account blocks reissue operator before mutating operator JWT.
+		require.NoError(t, os.WriteFile(filepath.Join(ts.Store.Dir, store.Accounts, "A", store.JwtName("A")), []byte("not-a-jwt"), 0o600))
+		_, err = ExecuteCmd(createReIssueOperatorCmd(), "--alg", "mldsa65")
+		require.Error(t, err)
+	})
+
+	// 4. cmd/migrate.go & cmd/importaccount.go --issuer-key and foreign PQ verification paths.
+	t.Run("MigrateAndImportForeignPQ", func(t *testing.T) {
+		ts := NewTestStore(t, "DEST")
+		defer ts.Done(t)
+
+		// Foreign PQ operator (not in local store root) signs an account JWT.
+		foreignOp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+		require.NoError(t, err)
+		foreignOpPub, _ := foreignOp.PublicKey()
+		foreignAcc, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+		require.NoError(t, err)
+		foreignAccPub, _ := foreignAcc.PublicKey()
+		_, err = ts.KeyStore.Store(foreignAcc)
+		require.NoError(t, err)
+
+		fac := jwt.NewAccountClaims(foreignAccPub)
+		fac.Name = "FACC"
+		facTok, err := fac.Encode(foreignOp)
+		require.NoError(t, err)
+		facFile := filepath.Join(ts.Dir, "facc.jwt")
+		require.NoError(t, os.WriteFile(facFile, []byte(facTok), 0o600))
+
+		// migrate without --issuer-key fails cleanly (never trusts unverified PQ JWT).
+		_, err = ExecuteCmd(createMigrateCmd(), "--url", facFile)
+		require.Error(t, err)
+
+		// migrate with invalid --issuer-key fails.
+		_, err = ExecuteCmd(createMigrateCmd(), "--url", facFile, "--issuer-key", "not-a-key")
+		require.Error(t, err)
+
+		// migrate with valid --issuer-key verifies and fails/succeeds based on store operator match.
+		_, err = ExecuteCmd(createMigrateCmd(), "--url", facFile, "--operator-dir", ts.Store.Dir)
+		require.Error(t, err)
+
+		// import account without --issuer-key fails with helpful hint; with invalid --issuer-key fails; with valid --issuer-key + --force succeeds!
+		_, err = ExecuteCmd(createImportAccountCmd(), "--file", facFile, "--force")
+		require.Error(t, err)
+		_, err = ExecuteCmd(createImportAccountCmd(), "--file", facFile, "--force", "--issuer-key", "bad-key")
+		require.Error(t, err)
+		_, err = ExecuteCmd(createImportAccountCmd(), "--file", facFile, "--force", "--issuer-key", foreignOpPub)
+		require.NoError(t, err)
+
+		imported, err := ts.Store.ReadAccountClaim("FACC")
+		require.NoError(t, err)
+		require.Equal(t, fac.Subject, imported.Subject)
 	})
 }

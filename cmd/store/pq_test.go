@@ -294,3 +294,160 @@ func TestPQ_StoreDecodePredecessorSignedUser(t *testing.T) {
 	require.Equal(t, selfAC.Subject, gotSelf.Subject)
 	_ = os.RemoveAll(managedDir)
 }
+
+func TestPQ_StoreHelpersAndContextCoverage(t *testing.T) {
+	KeyStorePath = t.TempDir()
+	storeDir := t.TempDir()
+
+	okp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	require.NoError(t, err)
+	oID, _ := okp.ID()
+	oPub, _ := okp.PublicKey()
+
+	s, err := CreateStore("COVOP", storeDir, &NamedKey{Name: "COVOP", KP: okp})
+	require.NoError(t, err)
+	ks := NewKeyStore("COVOP")
+	_, err = ks.Store(okp)
+	require.NoError(t, err)
+
+	// Operator signing key
+	oskp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	require.NoError(t, err)
+	osPub, _ := oskp.PublicKey()
+	oc, err := s.ReadOperatorClaim()
+	require.NoError(t, err)
+	oc.SigningKeys.Add(osPub)
+	opTok, err := oc.Encode(okp)
+	require.NoError(t, err)
+	require.NoError(t, s.StoreRaw([]byte(opTok)))
+
+	// Account & User
+	akp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	require.NoError(t, err)
+	aPub, _ := akp.PublicKey()
+	aID, _ := akp.ID()
+	_, err = ks.Store(akp)
+	require.NoError(t, err)
+
+	ac := jwt.NewAccountClaims(aPub)
+	ac.Name = "ACC"
+	aTok, err := ac.Encode(okp)
+	require.NoError(t, err)
+	_, err = s.StoreClaim([]byte(aTok))
+	require.NoError(t, err)
+
+	ukp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	require.NoError(t, err)
+	uPub, _ := ukp.PublicKey()
+	_, err = ks.Store(ukp)
+	require.NoError(t, err)
+	uc := jwt.NewUserClaims(uPub)
+	uc.Name = "USR"
+	uTok, err := uc.Encode(akp)
+	require.NoError(t, err)
+	_, err = s.StoreClaim([]byte(uTok))
+	require.NoError(t, err)
+
+	// Decode helpers & ClaimType
+	ct, err := s.ClaimType([]byte(opTok))
+	require.NoError(t, err)
+	require.Equal(t, jwt.ClaimType(jwt.OperatorClaim), ct)
+	ct, err = s.ClaimType([]byte(aTok))
+	require.NoError(t, err)
+	require.Equal(t, jwt.ClaimType(jwt.AccountClaim), ct)
+	ct, err = s.ClaimType([]byte(uTok))
+	require.NoError(t, err)
+	require.Equal(t, jwt.ClaimType(jwt.UserClaim), ct)
+
+	gotOC, err := s.DecodeOperatorClaims(opTok)
+	require.NoError(t, err)
+	require.Equal(t, oID, gotOC.Subject)
+	_, err = s.DecodeOperatorClaims(aTok)
+	require.Error(t, err)
+
+	gotAC, err := s.DecodeAccountClaims(aTok)
+	require.NoError(t, err)
+	require.Equal(t, aID, gotAC.Subject)
+	_, err = s.DecodeAccountClaims(opTok)
+	require.Error(t, err)
+
+	gotUC, err := s.DecodeUserClaims(uTok, "")
+	require.NoError(t, err)
+	require.Equal(t, "USR", gotUC.Name)
+	_, err = s.DecodeUserClaims(aTok, "")
+	require.Error(t, err)
+
+	_, err = s.DecodeActivationClaims(uTok, "ACC")
+	require.Error(t, err)
+
+	gc, err := s.DecodeGeneric(aTok, "")
+	require.NoError(t, err)
+	require.Equal(t, aID, gc.Subject)
+
+	// Nil-store DecodeClaim / ResolveIssuerKey edge cases
+	var nilStore *Store
+	_, ok := nilStore.ResolveIssuerKey(oID, "")
+	require.False(t, ok)
+	_, err = nilStore.DecodeOperatorClaims(opTok)
+	require.NoError(t, err)
+
+	// Context methods: GetContext, GetRootPublicKey, LoadDefaultEntity, GetOperatorKeys, DefaultUser, DefaultUserClaim, ResolveKey
+	ctx, err := s.GetContext()
+	require.NoError(t, err)
+	require.NotNil(t, ctx)
+
+	rootPK, err := s.GetRootPublicKey()
+	require.NoError(t, err)
+	require.Equal(t, oID, rootPK)
+
+	opKeys, err := ctx.GetOperatorKeys()
+	require.NoError(t, err)
+	require.Len(t, opKeys, 2)
+
+	accKeys, err := ctx.GetAccountKeys("ACC")
+	require.NoError(t, err)
+	require.Len(t, accKeys, 1)
+
+	defAcc, err := s.LoadDefaultEntity(Accounts)
+	require.NoError(t, err)
+	require.Equal(t, "ACC", defAcc.Name)
+
+	defUser := ctx.DefaultUser("ACC")
+	require.NotNil(t, defUser)
+	require.Equal(t, "USR", *defUser)
+
+	defUC, err := ctx.DefaultUserClaim("ACC")
+	require.NoError(t, err)
+	require.Equal(t, "USR", defUC.Name)
+
+	// Context.ResolveKey with canonical ID, full pubkey, seed, and wrong prefix
+	rkp, err := ctx.ResolveKey(oID, nkeys.PrefixByteOperator)
+	require.NoError(t, err)
+	require.NotNil(t, rkp)
+	rkp, err = ctx.ResolveKey(oPub, nkeys.PrefixByteOperator)
+	require.NoError(t, err)
+	require.NotNil(t, rkp)
+	_, err = ctx.ResolveKey(oID, nkeys.PrefixByteUser)
+	require.Error(t, err)
+	rkpEmpty, err := ctx.ResolveKey("", nkeys.PrefixByteOperator)
+	require.NoError(t, err)
+	require.NotNil(t, rkpEmpty)
+	require.True(t, Match(oID, rkpEmpty))
+
+	// Key helpers edge cases
+	require.Equal(t, "", CanonicalKeyID(""))
+	require.False(t, IsKeyID(nkeys.PrefixByteOperator, ""))
+	require.True(t, IsKeyID(nkeys.PrefixByteOperator, oID))
+	require.True(t, IsKeyID(nkeys.PrefixByteAccount, aID))
+	require.True(t, IsKeyID(nkeys.PrefixByteUser, uc.Subject))
+	require.False(t, Match("", okp))
+	require.False(t, Match(oID, nil))
+	require.False(t, KeyPairTypeOk(nkeys.PrefixByteOperator, nil))
+	require.False(t, KeyPairTypeOk(nkeys.PrefixByteAccount, okp))
+	require.True(t, KeyPairTypeOk(nkeys.PrefixByteOperator, okp))
+	kt, err := KeyType(okp)
+	require.NoError(t, err)
+	require.Equal(t, nkeys.PrefixByteOperator, kt)
+	_, err = PubKeyType("not-a-valid-key")
+	require.Error(t, err)
+}
