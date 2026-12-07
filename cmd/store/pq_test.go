@@ -451,3 +451,85 @@ func TestPQ_StoreHelpersAndContextCoverage(t *testing.T) {
 	_, err = PubKeyType("not-a-valid-key")
 	require.Error(t, err)
 }
+
+func TestPQ_ResolvePredecessorKeyCoverage(t *testing.T) {
+	KeyStorePath = t.TempDir()
+	storeDir := t.TempDir()
+
+	okp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	require.NoError(t, err)
+	oID, _ := okp.ID()
+	oPub, _ := okp.PublicKey()
+
+	s, err := CreateStore("OPPRED", storeDir, &NamedKey{Name: "OPPRED", KP: okp})
+	require.NoError(t, err)
+	oc := jwt.NewOperatorClaims(oID)
+	oc.Name = "OPPRED"
+	oc.PublicKey = oPub
+	oTok, err := oc.Encode(okp)
+	require.NoError(t, err)
+	require.NoError(t, s.StoreRaw([]byte(oTok)))
+
+	// Build an account with both an Ed25519 predecessor and an ML-DSA-44 predecessor
+	edPred, _ := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
+	edPredID, _ := edPred.ID()
+	pqPred, _ := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	pqPredID, _ := pqPred.ID()
+	pqPredPub, _ := pqPred.PublicKey()
+	curAcc, _ := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA65)
+	curAccID, _ := curAcc.ID()
+	curAccPub, _ := curAcc.PublicKey()
+
+	sc1 := jwt.NewSuccessionClaims(pqPredID)
+	sc1.Audience = oID
+	sc1.Expires = time.Now().Add(time.Hour).Unix()
+	sc1Tok, err := sc1.Encode(edPred)
+	require.NoError(t, err)
+
+	sc2 := jwt.NewSuccessionClaims(curAccID)
+	sc2.PublicKey = pqPredPub
+	sc2.Audience = oID
+	sc2.Expires = time.Now().Add(time.Hour).Unix()
+	sc2Tok, err := sc2.Encode(pqPred)
+	require.NoError(t, err)
+
+	ac := jwt.NewAccountClaims(curAccID)
+	ac.Name = "ROLLED"
+	ac.PublicKey = curAccPub
+	now := time.Now().UTC().Unix()
+	ac.Predecessors = []jwt.AccountPredecessor{
+		{Account: edPredID, Token: sc1Tok, LinkedAt: now},
+		{Account: pqPredID, Token: sc2Tok, LinkedAt: now},
+	}
+	aTok, err := ac.Encode(okp)
+	require.NoError(t, err)
+	require.NoError(t, s.StoreRaw([]byte(aTok)))
+
+	// Resolve both predecessors via ResolveIssuerKey (with and without accountHint)
+	pub, ok := s.ResolveIssuerKey(edPredID, "ROLLED")
+	require.True(t, ok)
+	require.Equal(t, edPredID, pub)
+
+	pub, ok = s.ResolveIssuerKey(pqPredID, "")
+	require.True(t, ok)
+	require.Equal(t, pqPredPub, pub)
+
+	// Direct nil/empty edge cases
+	var nilStore *Store
+	_, ok = nilStore.ResolveIssuerKey(oID, "")
+	require.False(t, ok)
+	_, ok = s.ResolveIssuerKey("", "")
+	require.False(t, ok)
+	_, ok = resolvePredecessorKey(nil, pqPredID)
+	require.False(t, ok)
+	_, ok = resolvePredecessorKey(ac, "")
+	require.False(t, ok)
+	_, ok = resolvePredecessorKey(ac, "ANOTFOUND")
+	require.False(t, ok)
+	_, ok = s.resolveKeyFromAccount("", pqPredID)
+	require.False(t, ok)
+	_, ok = s.resolveKeyFromAccount("NO_SUCH_ACC", pqPredID)
+	require.False(t, ok)
+	_, ok = nilStore.resolveKeyFromAccounts(pqPredID, "")
+	require.False(t, ok)
+}
