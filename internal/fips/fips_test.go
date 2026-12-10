@@ -30,3 +30,17 @@ func TestDisabledErrorMessage(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckWebSocketURLAndMode(t *testing.T) {
+	_ = Enabled()
+	if err := CheckWebSocketURL("nats://127.0.0.1:4222", "https://example.com"); err != nil {
+		t.Fatalf("unexpected error for non-ws URLs: %v", err)
+	}
+	err := CheckWebSocketURL("nats://127.0.0.1:4222,wss://example.com")
+	if Enforced() && err == nil {
+		t.Fatal("expected error for wss:// under enforced FIPS")
+	}
+	if !Enforced() && err != nil {
+		t.Fatalf("unexpected error for wss:// outside enforced FIPS: %v", err)
+	}
+}
