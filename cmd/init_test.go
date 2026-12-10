@@ -15,6 +15,7 @@ package cmd
 
 import (
 	cli "github.com/nats-io/cliprompts/v2"
+	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 	"net/url"
 	"testing"
@@ -177,7 +178,8 @@ func Test_InitWellKnownV1Operator(t *testing.T) {
 	ts := NewTestStore(t, "X")
 	defer ts.Done(t)
 
-	_, _, okp := CreateOperatorKey(t)
+	okp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
+	require.NoError(t, err)
 	// run a jwt account server
 	as, _ := RunTestAccountServerWithOperatorKP(t, okp, TasOpts{Vers: 1})
 	defer as.Close()

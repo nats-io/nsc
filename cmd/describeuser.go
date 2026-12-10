@@ -87,7 +87,7 @@ func (p *DescribeUserParams) Load(ctx ActionCtx) error {
 		return fmt.Errorf("user is required")
 	}
 
-	if nkeys.IsValidPublicUserKey(p.user) {
+	if store.IsPublicKey(nkeys.PrefixByteUser, p.user) {
 		resolved, err := resolveUserByKey(ctx, p.AccountContextParams.Name, p.user)
 		if err != nil {
 			return err
@@ -99,7 +99,7 @@ func (p *DescribeUserParams) Load(ctx ActionCtx) error {
 	if err != nil {
 		return err
 	}
-	return p.Init()
+	return p.InitWithStore(ctx.StoreCtx().Store)
 }
 
 func resolveUserByKey(ctx ActionCtx, accountName string, key string) (string, error) {
@@ -108,12 +108,13 @@ func resolveUserByKey(ctx ActionCtx, accountName string, key string) (string, er
 	if err != nil {
 		return "", err
 	}
+	target := store.CanonicalKeyID(key)
 	for _, name := range names {
 		uc, err := s.ReadUserClaim(accountName, name)
 		if err != nil {
 			continue
 		}
-		if uc.Subject == key {
+		if uc.Subject == target {
 			return name, nil
 		}
 	}
@@ -137,7 +138,7 @@ func (p *DescribeUserParams) Run(ctx ActionCtx) (store.Status, error) {
 	if err != nil {
 		return nil, err
 	}
-	uc, err := jwt.DecodeUserClaims(string(d))
+	uc, err := ctx.StoreCtx().Store.DecodeUserClaims(string(d), p.AccountContextParams.Name)
 	if err != nil {
 		return nil, err
 	}

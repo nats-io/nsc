@@ -213,7 +213,7 @@ func Test_SignerParamsSeed(t *testing.T) {
 
 	out, err := ExecuteCmd(HoistRootFlags(CreateAddUserCmd()), []string{"--name", "a", "-K", string(s)}...)
 	require.Error(t, err)
-	require.Contains(t, out.Err, "is not in the store")
+	require.Contains(t, out.Err, "is not an authorized signer for account")
 
 	_, err = ExecuteCmd(createEditAccount(), []string{"--sk", pk}...)
 	require.NoError(t, err)

@@ -15,6 +15,7 @@ package cmd
 
 import (
 	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nsc/v2/cmd/store"
 	"github.com/stretchr/testify/require"
 	"strings"
 	"testing"
@@ -31,6 +32,7 @@ func TestRevokeListActivation(t *testing.T) {
 	ts.AddExport(t, "A", jwt.Service, "public", 0, true) // we support revoking public exports
 
 	_, pub, _ := CreateAccountKey(t)
+	pubID := store.CanonicalKeyID(pub)
 
 	_, err := ExecuteCmd(createRevokeActivationCmd(), "--subject", "foo.bar", "--target-account", pub)
 	require.NoError(t, err)
@@ -44,21 +46,21 @@ func TestRevokeListActivation(t *testing.T) {
 	stdout, err := ExecuteCmd(createRevokeListActivationCmd(), "--subject", "foo.bar")
 	require.NoError(t, err)
 
-	require.True(t, strings.Contains(stdout.Out, pub))
+	require.True(t, strings.Contains(stdout.Out, pubID))
 	require.False(t, strings.Contains(stdout.Out, time.Unix(1001, 0).Format(time.RFC1123)))
 	require.False(t, strings.Contains(stdout.Out, time.Unix(2001, 0).Format(time.RFC1123)))
 
 	stdout, err = ExecuteCmd(createRevokeListActivationCmd(), "--subject", "bar", "--service")
 	require.NoError(t, err)
 
-	require.True(t, strings.Contains(stdout.Out, pub))
+	require.True(t, strings.Contains(stdout.Out, pubID))
 	require.True(t, strings.Contains(stdout.Out, time.Unix(1001, 0).Format(time.RFC1123)))
 	require.False(t, strings.Contains(stdout.Out, time.Unix(2001, 0).Format(time.RFC1123)))
 
 	stdout, err = ExecuteCmd(createRevokeListActivationCmd(), "--subject", "public", "--service")
 	require.NoError(t, err)
 
-	require.True(t, strings.Contains(stdout.Out, pub))
+	require.True(t, strings.Contains(stdout.Out, pubID))
 	require.False(t, strings.Contains(stdout.Out, time.Unix(1001, 0).Format(time.RFC1123)))
 	require.True(t, strings.Contains(stdout.Out, time.Unix(2001, 0).Format(time.RFC1123)))
 }

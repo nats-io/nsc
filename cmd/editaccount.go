@@ -16,6 +16,7 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 
@@ -89,6 +90,7 @@ func createEditAccount() *cobra.Command {
 
 	cmd.Flags().BoolVarP(&params.exportsWc, "wildcard-exports", "", true, "exports can contain wildcards")
 	cmd.Flags().BoolVarP(&params.disallowBearer, "disallow-bearer", "", false, "require user jwt to not be bearer token")
+	cmd.Flags().BoolVarP(&params.reqSk, "require-signing-keys", "", false, "require users and activations in this account to be signed with a signing key")
 	cmd.Flags().StringSliceVarP(&params.rmSigningKeys, "rm-sk", "", nil, "remove signing key - comma separated list or option can be specified multiple times")
 	cmd.Flags().StringVarP(&params.description, "description", "", "", "Description for this account")
 	cmd.Flags().StringVarP(&params.infoUrl, "info-url", "", "", "Link for more info on this account")
@@ -119,6 +121,7 @@ func createEditAccount() *cobra.Command {
 	cmd.Flags().IntVarP(&params.enableJetStream, "js-enable", "", -1, "enables JetStream for the specified tier")
 
 	params.signingKeys.BindFlags("sk", "", nkeys.PrefixByteAccount, cmd)
+	cmd.Flags().StringVar(&params.algStr, "alg", "", signingAlgUsage)
 	params.TimeParams.BindFlags(cmd)
 
 	cmd.Flags().StringVarP(&params.traceContextSubject, "trace-context-subject", "", "trace.messages", "sets the subject where w3c trace context information is sent. Set to \"\" to disable")
@@ -168,6 +171,8 @@ type EditAccountParams struct {
 	data                 NumberParams
 	signingKeys          SigningKeysParams
 	rmSigningKeys        []string
+	reqSk                bool
+	algStr               string
 	disableJetStream     bool
 	enableJetStream      int
 	traceContextSubject  string
@@ -226,7 +231,7 @@ func (p *EditAccountParams) SetDefaults(ctx ActionCtx) error {
 
 	if !InteractiveFlag && ctx.NothingToDo(
 		"start", "expiry", "tag", "rm-tag", "conns", "leaf-conns", "exports", "imports", "subscriptions",
-		"payload", "data", "wildcard-exports", "sk", "rm-sk", "description", "info-url", "response-ttl", "allow-pub-response",
+		"payload", "data", "wildcard-exports", "sk", "rm-sk", "require-signing-keys", "description", "info-url", "response-ttl", "allow-pub-response",
 		"allow-pub-response", "allow-pub", "allow-pubsub", "allow-sub", "deny-pub", "deny-pubsub", "deny-sub",
 		"rm-response-perms", "rm", "max-responses", "mem-storage", "disk-storage", "streams", "consumer", "disallow-bearer",
 		"js-tier",
@@ -385,6 +390,15 @@ func (p *EditAccountParams) Load(ctx ActionCtx) error {
 	p.claim, err = ctx.StoreCtx().Store.ReadAccountClaim(p.AccountContextParams.Name)
 	if err != nil {
 		return err
+	}
+
+	alg, err := parseSigningAlg(p.algStr, signingAlgFromKey(p.claim.PrincipalPublicKey()))
+	if err != nil {
+		return err
+	}
+	p.signingKeys.SetAlg(alg)
+	if !ctx.CurrentCmd().Flags().Changed("require-signing-keys") {
+		p.reqSk = p.claim.StrictSigningKeyUsage
 	}
 
 	if err = p.validJsLimitConfig(); err != nil {
@@ -665,6 +679,20 @@ func (p *EditAccountParams) Validate(ctx ActionCtx) error {
 	if err = p.GenericClaimsParams.Valid(); err != nil {
 		return err
 	}
+	if accountHasPQKeys(p.claim) {
+		p.SignerParams.SetRequirePostQuantum(true)
+	} else if !p.signingKeys.Empty() {
+		if p.signingKeys.alg.IsPostQuantum() {
+			p.SignerParams.SetRequirePostQuantum(true)
+		} else {
+			for _, v := range p.signingKeys.paths {
+				if nkeys.Algorithm(v).IsPostQuantum() {
+					p.SignerParams.SetRequirePostQuantum(true)
+					break
+				}
+			}
+		}
+	}
 	if err = p.SignerParams.ResolveWithPriority(ctx, p.claim.Issuer); err != nil {
 		return err
 	}
@@ -684,6 +712,24 @@ func (p *EditAccountParams) Validate(ctx ActionCtx) error {
 			if uc.BearerToken {
 				return fmt.Errorf("user %q in account %q uses bearer token (needs to be deleted/changed first)",
 					usrName, p.AccountContextParams.Name)
+			}
+		}
+	}
+	if p.reqSk {
+		// Compute post-removal signing keys so --rm-sk + --require-signing-keys in one
+		// command cannot slip past the existing-user check.
+		remainingSKs := maps.Clone(p.claim.SigningKeys)
+		for _, rm := range p.rmSigningKeys {
+			remainingSKs.Remove(rm, store.CanonicalKeyID(rm))
+		}
+		usrs, _ := ctx.StoreCtx().Store.ListEntries(store.Accounts, p.AccountContextParams.Name, store.Users)
+		for _, usrName := range usrs {
+			uc, err := ctx.StoreCtx().Store.ReadUserClaim(p.AccountContextParams.Name, usrName)
+			if err != nil {
+				return err
+			}
+			if (uc.Issuer == p.claim.Subject || uc.Issuer == p.claim.PrincipalID()) && !remainingSKs.Contains(uc.Issuer) {
+				return fmt.Errorf("user %q in account %q needs to be issued with a signing key first", usrName, p.AccountContextParams.Name)
 			}
 		}
 	}
@@ -877,16 +923,41 @@ func (p *EditAccountParams) Run(ctx ActionCtx) (store.Status, error) {
 	r.ReportSum = false
 
 	var err error
-	keys, _ := p.signingKeys.PublicKeys()
+	keys, err := p.signingKeys.PublicKeys()
+	if err != nil {
+		return nil, err
+	}
 	if len(keys) > 0 {
 		p.claim.SigningKeys.Add(keys...)
 		for _, k := range keys {
-			r.AddOK("added signing key %q", k)
+			r.AddOK("added signing key %q", store.CanonicalKeyID(k))
 		}
 	}
-	p.claim.SigningKeys.Remove(p.rmSigningKeys...)
+	var removedAccSKIDs []string
 	for _, k := range p.rmSigningKeys {
-		r.AddOK("removed signing key %q", k)
+		rmID := store.CanonicalKeyID(k)
+		if p.claim.SigningKeys.Contains(k) || p.claim.SigningKeys.Contains(rmID) {
+			removedAccSKIDs = append(removedAccSKIDs, rmID)
+		}
+		p.claim.SigningKeys.Remove(k, rmID)
+		r.AddOK("removed signing key %q", rmID)
+	}
+	if len(removedAccSKIDs) > 0 {
+		byIssuer := usersByIssuer(ctx.StoreCtx().Store, p.AccountContextParams.Name)
+		for _, rmID := range removedAccSKIDs {
+			if stranded := byIssuer[rmID]; len(stranded) > 0 {
+				r.AddWarning("%d user(s) (%s) in account %q are still signed by removed signing key %q and will fail authentication until re-issued",
+					len(stranded), strings.Join(stranded, ", "), p.AccountContextParams.Name, rmID)
+			}
+		}
+	}
+
+	if p.claim.StrictSigningKeyUsage != p.reqSk {
+		p.claim.StrictSigningKeyUsage = p.reqSk
+		r.AddOK("strict signing key usage set to: %t", p.reqSk)
+	}
+	if p.claim.StrictSigningKeyUsage && len(p.claim.SigningKeys) == 0 {
+		return nil, errors.New("account requires at least one signing key when strict signing key usage is enabled")
 	}
 
 	if err := p.GenericClaimsParams.Run(ctx, p.claim, r); err != nil {
@@ -1007,6 +1078,9 @@ func (p *EditAccountParams) Run(ctx ActionCtx) (store.Status, error) {
 		}
 	}
 	r.AddOK("edited account %q", p.AccountContextParams.Name)
+	if len(p.claim.SigningKeys) == 0 {
+		r.AddWarning("account %q has no signing keys; best practice is to add a signing key (`nsc edit account %s --sk generate --require-signing-keys`) and keep the account principal key offline", p.AccountContextParams.Name, p.AccountContextParams.Name)
+	}
 
 	return r, err
 }

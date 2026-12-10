@@ -42,7 +42,7 @@ func Test_ImportUserCreds(t *testing.T) {
 
 	check := func() {
 		t.Helper()
-		_, err := ts.Store.ReadUserClaim("acc", pk)
+		_, err := ts.Store.ReadUserClaim("acc", uc.Subject)
 		require.NoError(t, err)
 		require.True(t, ts.KeyStore.HasPrivateKey(pk))
 	}
@@ -84,7 +84,7 @@ func Test_ImportUserJWT(t *testing.T) {
 
 	check := func() {
 		t.Helper()
-		_, err := ts.Store.ReadUserClaim("acc", pk)
+		_, err := ts.Store.ReadUserClaim("acc", uc.Subject)
 		require.NoError(t, err)
 	}
 

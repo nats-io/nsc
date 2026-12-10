@@ -136,7 +136,7 @@ func (p *AddMappingParams) Validate(ctx ActionCtx) error {
 		return fmt.Errorf("mapping validation failed: %v", vr.Errors())
 	}
 
-	if err = p.SignerParams.Resolve(ctx); err != nil {
+	if err = p.SignerParams.ResolveForAccount(ctx, p.claim, ""); err != nil {
 		return fmt.Errorf("mapping %s", err)
 	}
 

@@ -113,7 +113,7 @@ func (p *RepParams) Run(ctx ActionCtx) (store.Status, error) {
 		return nil, err
 	}
 	nc, err := nats.Connect(strings.Join(p.natsURLs, ","),
-		createDefaultToolOptions("nsc_reply", ctx, nats.UserCredentials(p.credsPath))...)
+		createDefaultToolOptions("nsc_reply", ctx, userCredentialsOption(p.credsPath))...)
 	if err != nil {
 		return nil, err
 	}

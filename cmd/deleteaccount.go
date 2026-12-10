@@ -140,7 +140,7 @@ func (p *DeleteAccountParams) Validate(ctx ActionCtx) error {
 		return errors.New("managed accounts may require the account JWT or nkeys to cancel a service, specify the --force to override")
 	}
 
-	if err := p.SignerParams.Resolve(ctx); err != nil {
+	if err := p.SignerParams.ResolveForAccount(ctx, p.ac, ""); err != nil {
 		return err
 	}
 	return nil
@@ -241,6 +241,17 @@ func (p *DeleteAccountParams) Run(ctx ActionCtx) (store.Status, error) {
 			}
 		} else {
 			r.AddOK("private key %q is not stored", p.ac.Subject)
+		}
+		if pid := p.ac.PrincipalID(); pid != "" && pid != p.ac.Subject {
+			if ctx.StoreCtx().KeyStore.HasPrivateKey(pid) {
+				if err := ctx.StoreCtx().KeyStore.Remove(pid); err != nil {
+					r.AddFromError(err)
+				} else {
+					r.AddOK("deleted principal key %q", pid)
+				}
+			} else {
+				r.AddOK("principal key %q is not stored", pid)
+			}
 		}
 	}
 

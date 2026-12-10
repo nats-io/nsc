@@ -36,7 +36,7 @@ func Test_ImportAccountSelfSigned(t *testing.T) {
 
 	check := func() {
 		t.Helper()
-		claim, err := ts.Store.ReadAccountClaim(pk)
+		claim, err := ts.Store.ReadAccountClaim(ac.Subject)
 		require.NoError(t, err)
 		require.False(t, claim.IsSelfSigned())
 	}
@@ -56,10 +56,14 @@ func Test_ImportAccountSelfSigned(t *testing.T) {
 
 func Test_ImportAccountOtherOperator(t *testing.T) {
 	test := func(force bool) {
-		ts := NewTestStore(t, "O")
+		ts := NewEmptyStore(t)
 		defer ts.Done(t)
-		oKp, _ := nkeys.CreateOperator()
-		akp, _ := nkeys.CreateAccount()
+		_, err := ExecuteCmd(createAddOperatorCmd(), "--name", "O", "--alg", "mldsa44")
+		require.NoError(t, err)
+		reloadTestStore(t, ts, "O")
+		oKp, _ := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+		oPub, _ := oKp.PublicKey()
+		akp, _ := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 		pk, _ := akp.PublicKey()
 		ac := jwt.NewAccountClaims(pk)
 		ac.Name = ac.Subject
@@ -70,10 +74,14 @@ func Test_ImportAccountOtherOperator(t *testing.T) {
 		err = os.WriteFile(file, []byte(theJWT), 0666)
 		require.NoError(t, err)
 		if force {
+			// Without --issuer-key, an unverified foreign PQ account JWT must be rejected.
 			_, err = ExecuteCmd(createImportAccountCmd(), []string{"--file", file, "--force"}...)
+			require.Error(t, err)
+			// With --issuer-key, signature is verified before re-signing under the local operator.
+			_, err = ExecuteCmd(createImportAccountCmd(), []string{"--file", file, "--force", "--issuer-key", oPub}...)
 			require.NoError(t, err)
 		} else {
-			_, err = ExecuteCmd(createImportAccountCmd(), []string{"--file", file}...)
+			_, err = ExecuteCmd(createImportAccountCmd(), []string{"--file", file, "--issuer-key", oPub}...)
 			require.Error(t, err)
 		}
 	}

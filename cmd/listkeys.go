@@ -142,7 +142,7 @@ func (p *ListKeysParams) Report(ks Keys) string {
 	var hasUnreferenced bool
 	table := tablewriter.CreateTable()
 	table.AddTitle("Keys")
-	table.AddHeaders("Entity", "Key", "Signing Key", "Stored")
+	table.AddHeaders("Entity", "Key", "Signing Key", "Stored", "Algorithm")
 	for _, k := range ks.KeyList {
 		unreferenced := false
 		if k.Name == "?" {
@@ -173,7 +173,7 @@ func (p *ListKeysParams) Report(ks Keys) string {
 			}
 		}
 		n := fmt.Sprintf("%s%s", pad, k.Name)
-		table.AddRow(n, k.Pub, sk, stored)
+		table.AddRow(n, k.Pub, sk, stored, k.Alg)
 	}
 	s := table.Render()
 	if hasUnreferenced {

@@ -31,20 +31,22 @@ func requireEmptyDir(t *testing.T, dir string) {
 }
 
 func requireExportedKey(t *testing.T, dir string, pk string) {
-	kf := filepath.Join(dir, fmt.Sprintf("%s.nk", pk))
+	id := store.CanonicalKeyID(pk)
+	kf := filepath.Join(dir, fmt.Sprintf("%s.nk", id))
 	require.FileExists(t, kf)
 
 	d, err := Read(kf)
 	require.NoError(t, err)
 	nk, err := nkeys.FromSeed(d)
 	require.NoError(t, err)
-	vpk, err := nk.PublicKey()
+	vpk, err := nk.ID()
 	require.NoError(t, err)
-	require.Equal(t, pk, vpk)
+	require.Equal(t, id, vpk)
 }
 
 func requireNotExportedKey(t *testing.T, dir string, pk string) {
-	kf := filepath.Join(dir, fmt.Sprintf("%s.nk", pk))
+	id := store.CanonicalKeyID(pk)
+	kf := filepath.Join(dir, fmt.Sprintf("%s.nk", id))
 	_, err := os.Stat(kf)
 	require.True(t, os.IsNotExist(err))
 }

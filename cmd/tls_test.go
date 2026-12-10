@@ -199,7 +199,7 @@ tls: {
 
 	creds := ts.KeyStore.CalcUserCredsPath("A", "a")
 	opts := []nats.Option{
-		nats.UserCredentials(creds),
+		userCredentialsOption(creds),
 		nats.RootCAs(pki.caCert),
 		nats.ClientCert(pki.clientCert, pki.clientKey),
 	}

@@ -507,15 +507,24 @@ func (p *ProfileCmdParams) addKeys() error {
 func (p *ProfileCmdParams) getKeys(claim jwt.Claims) []string {
 	var keys []string
 	if claim != nil {
+		if acClaims, ok := claim.(*jwt.AccountClaims); ok {
+			if pid := acClaims.PrincipalID(); pid != "" {
+				keys = append(keys, pid)
+			} else {
+				keys = append(keys, acClaims.Subject)
+			}
+			for k := range acClaims.SigningKeys {
+				keys = append(keys, store.CanonicalKeyID(k))
+			}
+			return keys
+		}
 		keys = append(keys, claim.Claims().Subject)
 		var payload = claim.Payload()
 		oc, ok := payload.(*jwt.Operator)
 		if ok {
-			keys = append(keys, oc.SigningKeys...)
-		}
-		ac, ok := payload.(*jwt.Account)
-		if ok {
-			keys = append(keys, ac.SigningKeys.Keys()...)
+			for _, k := range oc.SigningKeys {
+				keys = append(keys, store.CanonicalKeyID(k))
+			}
 		}
 	}
 	return keys
@@ -526,8 +535,9 @@ func (p *ProfileCmdParams) resolveSeed(ctx ActionCtx, s string, keys []string) (
 	if s != "" {
 		found := false
 		s = strings.ToUpper(s)
+		sID := store.CanonicalKeyID(s)
 		for _, k := range keys {
-			if s == k {
+			if s == k || sID == store.CanonicalKeyID(k) {
 				found = true
 				break
 			}

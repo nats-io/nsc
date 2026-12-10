@@ -52,7 +52,7 @@ type DescribeOperatorParams struct {
 
 func (p *DescribeOperatorParams) SetDefaults(ctx ActionCtx) error {
 	p.name = NameFlagOrArgument(p.name, ctx)
-	if p.name != "" && nkeys.IsValidPublicOperatorKey(p.name) {
+	if p.name != "" && store.IsPublicKey(nkeys.PrefixByteOperator, p.name) {
 		resolved, err := resolveOperatorByKey(p.name)
 		if err != nil {
 			return err
@@ -84,6 +84,7 @@ func (p *DescribeOperatorParams) SetDefaults(ctx ActionCtx) error {
 func resolveOperatorByKey(key string) (string, error) {
 	config := GetConfig()
 	operators := config.ListOperators()
+	target := store.CanonicalKeyID(key)
 	for _, name := range operators {
 		s, err := store.LoadStore(filepath.Join(config.StoreRoot, name))
 		if err != nil {
@@ -93,7 +94,7 @@ func resolveOperatorByKey(key string) (string, error) {
 		if err != nil {
 			continue
 		}
-		if oc.Subject == key {
+		if oc.Subject == target {
 			return name, nil
 		}
 	}
@@ -106,7 +107,7 @@ func (p *DescribeOperatorParams) Load(ctx ActionCtx) error {
 	if err != nil {
 		return err
 	}
-	return p.Init()
+	return p.InitWithStore(ctx.StoreCtx().Store)
 }
 
 func (p *DescribeOperatorParams) PreInteractive(_ ActionCtx) error {

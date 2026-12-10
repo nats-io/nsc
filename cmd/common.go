@@ -32,6 +32,7 @@ import (
 	"github.com/mitchellh/go-homedir"
 	cli "github.com/nats-io/cliprompts/v2"
 	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 	"github.com/spf13/cobra"
 	"golang.org/x/text/cases"
@@ -261,20 +262,15 @@ func SeedNKeyValidatorMatching(pukeys []string, kinds ...nkeys.PrefixByte) cli.V
 			return fmt.Errorf("specified key is not valid for any of %v", kindNames)
 		}
 
-		pk, err := nk.PublicKey()
-		if err != nil {
-			return fmt.Errorf("error extracting public key: %v", err)
-		}
-
 		found := false
 		for _, k := range pukeys {
-			if k == pk {
+			if store.Match(k, nk) {
 				found = true
 				break
 			}
 		}
 		if !found {
-			return fmt.Errorf("%q is not an expected signing key %v", v, pukeys)
+			return fmt.Errorf("%q is not an expected signing key %v", redactKeyArg(v), pukeys)
 		}
 
 		_, err = nk.Seed()
@@ -469,18 +465,18 @@ func IsResolverURL(u string) bool {
 }
 
 func ValidSigner(kp nkeys.KeyPair, signers []string) (bool, error) {
-	pk, err := kp.PublicKey()
-	if err != nil {
+	if kp == nil {
+		return false, nil
+	}
+	if _, err := kp.ID(); err != nil {
 		return false, err
 	}
-	ok := false
 	for _, v := range signers {
-		if pk == v {
-			ok = true
-			break
+		if store.Match(v, kp) {
+			return true, nil
 		}
 	}
-	return ok, nil
+	return false, nil
 }
 
 func GetOperatorSigners(ctx ActionCtx) ([]string, error) {
@@ -565,7 +561,26 @@ func StoreAccountAndUpdateStatus(ctx ActionCtx, token string, status *store.Repo
 	}
 	if err != nil {
 		status.AddFromError(err)
+		return
 	}
+	if !ctx.StoreCtx().Store.IsManaged() {
+		if ut, perr := jwt.ParseUnverified(strings.TrimSpace(token)); perr == nil {
+			warnIfIssuedByOperatorRoot(ctx, status, ut.Issuer())
+		}
+	}
+}
+
+// usersByIssuer returns the names of the users of an account, grouped by the
+// ID of the key that issued them. It skips a user that it cannot read.
+func usersByIssuer(s *store.Store, account string) map[string][]string {
+	byIssuer := map[string][]string{}
+	users, _ := s.ListEntries(store.Accounts, account, store.Users)
+	for _, u := range users {
+		if uc, err := s.ReadUserClaim(account, u); err == nil {
+			byIssuer[uc.Issuer] = append(byIssuer[uc.Issuer], u)
+		}
+	}
+	return byIssuer
 }
 
 func promptDuration(label string, defaultValue time.Duration) (time.Duration, error) {
@@ -625,4 +640,36 @@ func TitleCase(s string) string {
 		englishCaser = cases.Title(language.English)
 	})
 	return englishCaser.String(s)
+}
+
+func signClientAuthNonce(kp nkeys.KeyPair, nonce []byte) ([]byte, error) {
+	if kp.Algorithm().IsPostQuantum() {
+		return kp.SignWithContext(nonce, nkeys.ContextClientAuthNonceV1)
+	}
+	return kp.Sign(nonce)
+}
+
+func userCredentialsOption(credsPath string) nats.Option {
+	userCB := func() (string, error) {
+		data, err := os.ReadFile(credsPath)
+		if err != nil {
+			return "", err
+		}
+		defer clear(data)
+		return nkeys.ParseDecoratedJWT(data)
+	}
+	sigCB := func(nonce []byte) ([]byte, error) {
+		data, err := os.ReadFile(credsPath)
+		if err != nil {
+			return nil, err
+		}
+		defer clear(data)
+		kp, err := nkeys.ParseDecoratedNKey(data)
+		if err != nil {
+			return nil, err
+		}
+		defer kp.Wipe()
+		return signClientAuthNonce(kp, nonce)
+	}
+	return nats.UserJWT(userCB, sigCB)
 }

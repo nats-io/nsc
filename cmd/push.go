@@ -134,22 +134,22 @@ func getSystemAccountUser(ctx ActionCtx, sysAccName, sysAccUserName, allowSub st
 			func() (string, error) {
 				return theJWT, nil
 			}, func(nonce []byte) ([]byte, error) {
-				return kp.Sign(nonce)
+				return signClientAuthNonce(kp, nonce)
 			})
 	}
 	// Attempt to generate temporary user credentials and
 	if sysAccUserName == "" {
 		if keys, err := ctx.StoreCtx().GetAccountKeys(sysAccName); err == nil && len(keys) > 0 {
+			ac, err := ctx.StoreCtx().Store.ReadAccountClaim(sysAccName)
+			if err != nil {
+				return "", nil, err
+			}
 			key := ""
-			if op.StrictSigningKeyUsage {
-				// first key is the account key
-				keys := keys[1:]
-				if len(keys) > 0 {
-					ac, err := ctx.StoreCtx().Store.ReadAccountClaim(sysAccName)
-					if err != nil {
-						return "", nil, err
-					}
-					for _, k := range keys {
+			if op.StrictSigningKeyUsage || ac.StrictSigningKeyUsage {
+				// first key is the account principal key
+				sks := keys[1:]
+				if len(sks) > 0 {
+					for _, k := range sks {
 						scope, ok := ac.SigningKeys.GetScope(k)
 						// try to find a key that doesn't have a scope
 						if scope == nil && ok {
@@ -160,8 +160,10 @@ func getSystemAccountUser(ctx ActionCtx, sysAccName, sysAccUserName, allowSub st
 					if key == "" {
 						return "", nil, fmt.Errorf(`system account %q only has scoped signing keys, specify --system-user`, sysAccName)
 					}
-				} else {
+				} else if op.StrictSigningKeyUsage {
 					return "", nil, fmt.Errorf(`operator requires signing keys, system account %q doesn't have signing keys'`, sysAccName)
+				} else {
+					return "", nil, fmt.Errorf(`system account %q requires signing keys, doesn't have signing keys`, sysAccName)
 				}
 			} else {
 				key = keys[0]
@@ -169,7 +171,7 @@ func getSystemAccountUser(ctx ActionCtx, sysAccName, sysAccUserName, allowSub st
 			sysAccKp, err := ctx.StoreCtx().KeyStore.GetKeyPair(key)
 			if sysAccKp != nil && err == nil {
 				defer sysAccKp.Wipe()
-				tmpUsrKp, err := nkeys.CreateUser()
+				tmpUsrKp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, sysAccKp.Algorithm())
 				if err == nil {
 					tmpUsrPub, err := tmpUsrKp.PublicKey()
 					if err == nil {
@@ -204,10 +206,7 @@ func getSystemAccountUser(ctx ActionCtx, sysAccName, sysAccUserName, allowSub st
 		}
 		kp, _ := ctx.StoreCtx().KeyStore.GetKeyPair(claim.Subject)
 		if kp == nil {
-			kp, _ = ctx.StoreCtx().KeyStore.GetKeyPair(claim.IssuerAccount)
-			if kp == nil {
-				continue
-			}
+			continue
 		}
 		if theJWT, err := ctx.StoreCtx().Store.ReadRawUserClaim(sysAccName, sysUser); err != nil {
 			continue
@@ -353,7 +352,7 @@ func (p *PushCmdParams) Validate(ctx ActionCtx) error {
 				return err
 			}
 
-			ac, err := jwt.DecodeAccountClaims(string(raw))
+			ac, err := ctx.StoreCtx().Store.DecodeAccountClaims(string(raw))
 			if err != nil {
 				return fmt.Errorf("unable to push account %q: %v", v, err)
 			}
@@ -373,12 +372,14 @@ func (p *PushCmdParams) Validate(ctx ActionCtx) error {
 		if p.prune || p.diff {
 			return errors.New("--prune/--diff and --account-removal <account> are mutually exclusive")
 		}
-		if !nkeys.IsValidPublicAccountKey(p.removeAcc) {
+		if !store.IsPublicKey(nkeys.PrefixByteAccount, p.removeAcc) {
 			if acc, err := ctx.StoreCtx().Store.ReadAccountClaim(p.removeAcc); err != nil {
 				return err
 			} else {
 				p.removeAcc = acc.Subject
 			}
+		} else {
+			p.removeAcc = store.CanonicalKeyID(p.removeAcc)
 		}
 	} else if p.prune && p.diff {
 		return errors.New("--prune and --diff are mutually exclusive")
@@ -481,7 +482,7 @@ func sendDeleteRequest(ctx ActionCtx, nc *nats.Conn, timeout int, report *store.
 	}
 	defer okp.Wipe()
 
-	opPk, err := okp.PublicKey()
+	opPk, err := okp.ID()
 	if err != nil {
 		report.AddError("Error decoding the operator public key (err:%v)", err)
 		return
@@ -516,9 +517,10 @@ func createMapping(ctx ActionCtx, rep *store.Report, accountList []string) (map[
 	mapping := make(map[string]string)
 	for _, name := range accountList {
 		if claim, err := ctx.StoreCtx().Store.ReadAccountClaim(name); err != nil {
-			if err.(*store.ResourceErr).Err != store.ErrNotExist {
-				if nkeys.IsValidPublicAccountKey(name) {
-					mapping[name] = name
+			var re *store.ResourceErr
+			if errors.As(err, &re) && re.Err != store.ErrNotExist {
+				if store.IsPublicKey(nkeys.PrefixByteAccount, name) {
+					mapping[store.CanonicalKeyID(name)] = name
 					continue
 				}
 			}
@@ -652,7 +654,7 @@ func (p *PushCmdParams) pushAccount(n string, ctx ActionCtx) (store.Status, erro
 	if err != nil {
 		return nil, err
 	}
-	c, err := jwt.DecodeAccountClaims(string(raw))
+	c, err := ctx.StoreCtx().Store.DecodeAccountClaims(string(raw))
 	if err != nil {
 		return nil, err
 	}

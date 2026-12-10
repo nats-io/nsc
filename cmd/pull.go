@@ -72,7 +72,7 @@ type PullJob struct {
 	PullStatus *store.Report
 }
 
-func (j *PullJob) Token() (string, error) {
+func (j *PullJob) Token(s *store.Store) (string, error) {
 	if len(j.PullStatus.Data) == 0 {
 		return "", errors.New("no data")
 	}
@@ -81,25 +81,15 @@ func (j *PullJob) Token() (string, error) {
 		return "", err
 	}
 	j.PullStatus.Data = []byte(token)
-	gc, err := jwt.DecodeGeneric(token)
+	c, err := s.DecodeClaim(token, "")
 	if err != nil {
 		return "", err
 	}
-	switch gc.ClaimType() {
-	case jwt.AccountClaim:
-		_, err := jwt.DecodeAccountClaims(token)
-		if err != nil {
-			return "", err
-		}
-		return token, nil
-	case jwt.OperatorClaim:
-		_, err := jwt.DecodeOperatorClaims(token)
-		if err != nil {
-			return "", err
-		}
+	switch c.(type) {
+	case *jwt.AccountClaims, *jwt.OperatorClaims:
 		return token, nil
 	default:
-		return "", fmt.Errorf("unsupported token type: %q", gc.ClaimType())
+		return "", fmt.Errorf("unsupported token type: %q", c.ClaimType())
 	}
 }
 
@@ -221,28 +211,78 @@ func (p *PullParams) setupJobs(ctx ActionCtx) error {
 	return nil
 }
 
-func (p *PullParams) maybeStoreJWT(ctx ActionCtx, sub *store.Report, token string) {
-	remoteClaim, err := jwt.DecodeGeneric(token)
+func (p *PullParams) maybeStoreJWT(ctx ActionCtx, sub *store.Report, token string, expected jwt.Claims, packSubject string) {
+	s := ctx.StoreCtx().Store
+	remoteClaim, err := s.DecodeClaim(token, "")
 	if err != nil {
 		sub.AddError("error decoding remote token: %v %s", err, token)
 		return
 	}
+	op, oerr := s.ReadOperatorClaim()
+	if oerr != nil {
+		sub.AddError("error reading local operator claim: %v", oerr)
+		return
+	}
+	switch rc := remoteClaim.(type) {
+	case *jwt.OperatorClaims:
+		if packSubject != "" {
+			sub.AddError("unexpected operator claim in account pack response")
+			return
+		}
+		if expected != nil {
+			if _, ok := expected.(*jwt.OperatorClaims); !ok {
+				sub.AddError("expected account claim but received operator claim")
+				return
+			}
+		}
+		if rc.Subject != op.Subject {
+			sub.AddError("pulled operator subject %q does not match local operator %q", rc.Subject, op.Subject)
+			return
+		}
+	case *jwt.AccountClaims:
+		if expected != nil {
+			expAC, ok := expected.(*jwt.AccountClaims)
+			if !ok {
+				sub.AddError("expected operator claim but received account claim")
+				return
+			}
+			if rc.Subject != expAC.Subject {
+				sub.AddError("pulled account subject %q does not match requested account %q", rc.Subject, expAC.Subject)
+				return
+			}
+		}
+		if packSubject != "" && store.CanonicalKeyID(packSubject) != rc.Subject {
+			sub.AddError("pulled pack account subject %q does not match key %q", rc.Subject, packSubject)
+			return
+		}
+		if !op.DidSign(rc) {
+			sub.AddError("pulled account %q is not signed by local operator %q", rc.Name, op.Name)
+			return
+		}
+	default:
+		sub.AddError("unsupported remote claim type %q", remoteClaim.ClaimType())
+		return
+	}
+
+	cd := remoteClaim.Claims()
 	orig := int64(0)
-	if localClaim, err := ctx.StoreCtx().Store.ReadAccountClaim(remoteClaim.Name); err == nil {
+	if _, isOp := remoteClaim.(*jwt.OperatorClaims); isOp {
+		orig = op.IssuedAt
+	} else if localClaim, err := s.ReadAccountClaim(cd.Name); err == nil {
 		orig = localClaim.IssuedAt
 	}
-	remote := remoteClaim.IssuedAt
+	remote := cd.IssuedAt
 	if (orig > remote) && !p.Overwrite {
-		sub.AddError("local jwt for %q is newer than remote version - specify --overwrite-newer to overwrite", remoteClaim.Name)
+		sub.AddError("local jwt for %q is newer than remote version - specify --overwrite-newer to overwrite", cd.Name)
 		return
 	}
-	if err := ctx.StoreCtx().Store.StoreRaw([]byte(token)); err != nil {
-		sub.AddError("error storing %q: %v", remoteClaim.Name, err)
+	if err := s.StoreRaw([]byte(token)); err != nil {
+		sub.AddError("error storing %q: %v", cd.Name, err)
 		return
 	}
-	sub.AddOK("stored %s %q", remoteClaim.ClaimType(), remoteClaim.Name)
+	sub.AddOK("stored %s %q", remoteClaim.ClaimType(), cd.Name)
 	if sub.OK() {
-		sub.Label = fmt.Sprintf("pulled %q from the account server", remoteClaim.Name)
+		sub.Label = fmt.Sprintf("pulled %q from the account server", cd.Name)
 	}
 }
 
@@ -294,7 +334,7 @@ func (p *PullParams) Run(ctx ActionCtx) (store.Status, error) {
 				subR.AddError("pull response bad")
 				break
 			} else {
-				p.maybeStoreJWT(ctx, subR, tk[1])
+				p.maybeStoreJWT(ctx, subR, tk[1], nil, tk[0])
 			}
 		}
 		return r, nil
@@ -326,8 +366,12 @@ func (p *PullParams) Run(ctx ActionCtx) (store.Status, error) {
 			continue
 		}
 		if j.PullStatus.OK() {
-			token, _ := j.Token()
-			p.maybeStoreJWT(ctx, sub, token)
+			token, err := j.Token(ctx.StoreCtx().Store)
+			if err != nil {
+				sub.AddFromError(err)
+				continue
+			}
+			p.maybeStoreJWT(ctx, sub, token, j.LocalClaim, "")
 		}
 	}
 	return r, nil

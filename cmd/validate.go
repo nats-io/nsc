@@ -143,8 +143,9 @@ func (p *ValidateCmdParams) validateFile(ctx ActionCtx) error {
 		cnt   int
 	}
 	summary := map[string]*entry{}
-	lines := strings.Split(string(f), "\n")
-	for _, l := range lines {
+	rawLines := strings.Split(string(f), "\n")
+	var tokens []string
+	for _, l := range rawLines {
 		l = strings.TrimSpace(l)
 		if l == "" {
 			continue
@@ -153,13 +154,97 @@ func (p *ValidateCmdParams) validateFile(ctx ActionCtx) error {
 		if i := strings.Index(l, "|"); i != -1 {
 			l = l[i+1:]
 		}
-		c, err := jwt.Decode(l)
+		tokens = append(tokens, l)
+	}
+	var operators []*jwt.OperatorClaims
+	var accounts []*jwt.AccountClaims
+	// First collect any operator claims from the file so account/user tokens in the same file can verify.
+	for _, tok := range tokens {
+		if oc, err := jwt.DecodeOperatorClaims(tok); err == nil {
+			operators = append(operators, oc)
+		}
+	}
+	// issuerKeys maps an issuer ID to its full public key. It holds the keys of
+	// the accounts in the file and the keys that the store resolved. A scan of
+	// all accounts for each token is quadratic.
+	issuerKeys := map[string]string{}
+	addIssuerKey := func(id, pub string) {
+		if _, ok := issuerKeys[id]; !ok && id != "" && pub != "" {
+			issuerKeys[id] = pub
+		}
+	}
+	resolveKey := func(issuerID string) (string, bool) {
+		for _, oc := range operators {
+			if pub, ok := oc.ResolveKey(issuerID); ok {
+				return pub, true
+			}
+		}
+		if pub, ok := issuerKeys[issuerID]; ok {
+			return pub, true
+		}
+		if ctx != nil && ctx.StoreCtx() != nil && ctx.StoreCtx().Store != nil {
+			if pub, ok := ctx.StoreCtx().Store.ResolveIssuerKey(issuerID, ""); ok {
+				addIssuerKey(issuerID, pub)
+				return pub, true
+			}
+		}
+		return "", false
+	}
+	decodeToken := func(tok string) (jwt.Claims, error) {
+		ut, err := jwt.ParseUnverified(tok)
+		if err != nil {
+			return nil, err
+		}
+		return store.VerifyToken(ut, resolveKey)
+	}
+	// Pre-collect account claims so user tokens appearing earlier in the file can also resolve.
+	for _, tok := range tokens {
+		if c, err := decodeToken(tok); err == nil {
+			if ac, ok := c.(*jwt.AccountClaims); ok {
+				accounts = append(accounts, ac)
+				addIssuerKey(ac.PrincipalID(), ac.PrincipalPublicKey())
+				for k := range ac.SigningKeys {
+					addIssuerKey(store.CanonicalKeyID(k), k)
+				}
+			}
+		}
+	}
+	for _, l := range tokens {
+		c, err := decodeToken(l)
 		if err != nil {
 			return fmt.Errorf("claim decoding error: '%v' claim: '%v'", err, l)
 		}
 		subj := c.Claims().Subject
 		vr := jwt.ValidationResults{}
 		c.Validate(&vr)
+		switch cl := c.(type) {
+		case *jwt.AccountClaims:
+			for _, oc := range operators {
+				if _, ok := oc.ResolveKey(cl.Issuer); ok && !oc.DidSign(cl) {
+					vr.AddError("account %q is not issued by an authorized operator key", cl.Name)
+				}
+			}
+		case *jwt.UserClaims:
+			accID := cl.IssuerAccount
+			if accID == "" {
+				accID = cl.Issuer
+			}
+			opStrict := false
+			for _, oc := range operators {
+				if oc.StrictSigningKeyUsage {
+					opStrict = true
+					break
+				}
+			}
+			for _, ac := range accounts {
+				if ac.Subject == accID {
+					if !ac.DidSignWithStrict(cl, opStrict) {
+						vr.AddError("user %q is not issued by an authorized account signing key", cl.Name)
+					}
+					break
+				}
+			}
+		}
 		if _, ok := p.accountValidations[subj]; !ok {
 			p.accountValidations[subj] = &jwt.ValidationResults{}
 			p.accounts = append(p.accounts, subj)
@@ -189,11 +274,26 @@ func (p *ValidateCmdParams) validateFile(ctx ActionCtx) error {
 
 func (p *ValidateCmdParams) validate(ctx ActionCtx) error {
 	var err error
-	oc, err := ctx.StoreCtx().Store.ReadOperatorClaim()
+	s := ctx.StoreCtx().Store
+	oc, err := s.ReadOperatorClaim()
+	opSigUnverified := false
+	if errors.Is(err, jwt.ErrIssuerKeyRequired) {
+		if raw, rerr := s.ReadRawOperatorClaim(); rerr == nil {
+			if oc, opSigUnverified = store.UnverifiedClaims[*jwt.OperatorClaims](string(raw)); opSigUnverified {
+				err = nil
+			}
+		}
+	}
 	if err != nil {
 		return err
 	}
 	p.operator = p.validateJWT(oc)
+	if opSigUnverified {
+		if p.operator == nil {
+			p.operator = &jwt.ValidationResults{}
+		}
+		p.operator.AddError("operator JWT signature could not be verified: issuer public key not found")
+	}
 	if !oc.DidSign(oc) {
 		if p.operator == nil {
 			p.operator = &jwt.ValidationResults{}
@@ -207,16 +307,32 @@ func (p *ValidateCmdParams) validate(ctx ActionCtx) error {
 	}
 
 	for _, v := range p.accounts {
-		ac, err := ctx.StoreCtx().Store.ReadAccountClaim(v)
+		ac, err := s.ReadAccountClaim(v)
+		accSigUnverified := false
 		if err != nil {
 			if store.IsNotExist(err) {
 				continue
 			}
-			return err
+			if errors.Is(err, jwt.ErrIssuerKeyRequired) {
+				if raw, rerr := s.ReadRawAccountClaim(v); rerr == nil {
+					if ac, accSigUnverified = store.UnverifiedClaims[*jwt.AccountClaims](string(raw)); accSigUnverified {
+						err = nil
+					}
+				}
+			}
+			if err != nil {
+				return err
+			}
 		}
 		aci := p.validateJWT(ac)
 		if aci != nil {
 			p.accountValidations[v] = aci
+		}
+		if accSigUnverified {
+			if p.accountValidations[v] == nil {
+				p.accountValidations[v] = &jwt.ValidationResults{}
+			}
+			p.accountValidations[v].AddError("account JWT signature could not be verified: issuer public key not found")
 		}
 		if oc.SystemAccount == ac.Subject {
 			if ac.Limits.IsJSEnabled() {
@@ -232,12 +348,20 @@ func (p *ValidateCmdParams) validate(ctx ActionCtx) error {
 			}
 			p.accountValidations[v].AddError("Account is not issued by operator or operator signing keys")
 		}
-		users, err := ctx.StoreCtx().Store.ListEntries(store.Accounts, v, store.Users)
+		users, err := s.ListEntries(store.Accounts, v, store.Users)
 		if err != nil {
 			return err
 		}
 		for _, u := range users {
-			uc, err := ctx.StoreCtx().Store.ReadUserClaim(v, u)
+			uc, err := s.ReadUserClaim(v, u)
+			usrSigUnverified := false
+			if errors.Is(err, jwt.ErrIssuerKeyRequired) {
+				if raw, rerr := s.ReadRawUserClaim(v, u); rerr == nil {
+					if uc, usrSigUnverified = store.UnverifiedClaims[*jwt.UserClaims](string(raw)); usrSigUnverified {
+						err = nil
+					}
+				}
+			}
 			if err != nil {
 				return err
 			}
@@ -250,13 +374,27 @@ func (p *ValidateCmdParams) validate(ctx ActionCtx) error {
 					p.accountValidations[v].Add(vi)
 				}
 			}
-			if !ac.DidSign(uc) {
+			if usrSigUnverified {
+				if p.accountValidations[v] == nil {
+					p.accountValidations[v] = &jwt.ValidationResults{}
+				}
+				p.accountValidations[v].AddError("user %q JWT signature could not be verified: issuer public key not found", u)
+			}
+			isRootIssuer := (uc.Issuer == ac.Subject || uc.Issuer == ac.PrincipalID()) && !ac.SigningKeys.Contains(uc.Issuer)
+			if isRootIssuer && (oc.StrictSigningKeyUsage || ac.StrictSigningKeyUsage) {
+				if p.accountValidations[v] == nil {
+					p.accountValidations[v] = &jwt.ValidationResults{}
+				}
+				if oc.StrictSigningKeyUsage {
+					p.accountValidations[v].AddError("user %q is issued by account key but operator is in strict mode", u)
+				} else {
+					p.accountValidations[v].AddError("user %q is issued by account key but account is in strict mode", u)
+				}
+			} else if !ac.DidSignWithStrict(uc, oc.StrictSigningKeyUsage) {
 				if p.accountValidations[v] == nil {
 					p.accountValidations[v] = &jwt.ValidationResults{}
 				}
 				p.accountValidations[v].AddError("user %q is not issued by account or account signing keys", u)
-			} else if oc.StrictSigningKeyUsage && uc.Issuer == ac.Subject {
-				p.accountValidations[v].AddError("user %q is issued by account key but operator is in strict mode", u)
 			}
 		}
 	}

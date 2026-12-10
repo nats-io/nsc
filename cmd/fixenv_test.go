@@ -115,35 +115,40 @@ func Test_FixBasics(t *testing.T) {
 
 	ooc, err := s.ReadOperatorClaim()
 	require.NoError(t, err)
-	require.Equal(t, opk, ooc.Subject)
+	opkID := store.CanonicalKeyID(opk)
+	ospkID := store.CanonicalKeyID(ospk)
+	apkID := store.CanonicalKeyID(apk)
+	upkID := store.CanonicalKeyID(upk)
+	upk2ID := store.CanonicalKeyID(upk2)
+	require.Equal(t, opkID, ooc.Subject)
 	require.Equal(t, "O", ooc.Name)
 	require.True(t, ooc.Tags.Contains("test"))
 
 	aac, err := s.ReadAccountClaim("A")
 	require.NoError(t, err)
-	require.Equal(t, apk, aac.Subject)
+	require.Equal(t, apkID, aac.Subject)
 	require.Equal(t, "A", aac.Name)
 	require.True(t, aac.Tags.Contains("test"))
 
 	uuc, err := s.ReadUserClaim("A", "U")
 	require.NoError(t, err)
-	require.Equal(t, upk, uuc.Subject)
+	require.Equal(t, upkID, uuc.Subject)
 	require.Equal(t, "U", uuc.Name)
 	require.True(t, uuc.Tags.Contains("test"))
 
 	uuc2, err := s.ReadUserClaim("A", "U2")
 	require.NoError(t, err)
-	require.Equal(t, upk2, uuc2.Subject)
+	require.Equal(t, upk2ID, uuc2.Subject)
 
-	okf := filepath.Join(ofp, "keys", "keys", opk[:1], opk[1:3], fmt.Sprintf("%s.nk", opk))
+	okf := filepath.Join(ofp, "keys", "keys", opkID[:1], opkID[1:3], fmt.Sprintf("%s.nk", opkID))
 	require.FileExists(t, okf)
-	oskf := filepath.Join(ofp, "keys", "keys", ospk[:1], ospk[1:3], fmt.Sprintf("%s.nk", ospk))
+	oskf := filepath.Join(ofp, "keys", "keys", ospkID[:1], ospkID[1:3], fmt.Sprintf("%s.nk", ospkID))
 	require.FileExists(t, oskf)
 
-	akf := filepath.Join(ofp, "keys", "keys", apk[:1], apk[1:3], fmt.Sprintf("%s.nk", apk))
+	akf := filepath.Join(ofp, "keys", "keys", apkID[:1], apkID[1:3], fmt.Sprintf("%s.nk", apkID))
 	require.FileExists(t, akf)
 
-	ukf := filepath.Join(ofp, "keys", "keys", upk[:1], upk[1:3], fmt.Sprintf("%s.nk", upk))
+	ukf := filepath.Join(ofp, "keys", "keys", upkID[:1], upkID[1:3], fmt.Sprintf("%s.nk", upkID))
 	require.FileExists(t, ukf)
 }
 
@@ -160,7 +165,7 @@ func Test_FixLoadsXKeys(t *testing.T) {
 
 	p := &FixCmd{Keys: map[string]string{}}
 	require.NoError(t, p.LoadNKey(filepath.Join(in, "xk.nk")))
-	require.Equal(t, string(xseed), p.Keys[xpub])
+	require.Equal(t, string(xseed), p.Keys[store.CanonicalKeyID(xpub)])
 }
 
 // reproduces #784: export a keystore holding an xkey, then fix it.
@@ -207,7 +212,8 @@ func Test_FixStoresExportedXKey(t *testing.T) {
 	require.FileExists(t, akf)
 
 	// xkey must be there too, with the same seed
-	xkf := filepath.Join(ofp, "keys", "keys", xPK[:1], xPK[1:3], fmt.Sprintf("%s.nk", xPK))
+	xID := store.CanonicalKeyID(xPK)
+	xkf := filepath.Join(ofp, "keys", "keys", xID[:1], xID[1:3], fmt.Sprintf("%s.nk", xID))
 	require.FileExists(t, xkf)
 	d, err := os.ReadFile(xkf)
 	require.NoError(t, err)
@@ -267,7 +273,9 @@ func Test_FixAccountKeyStoreError(t *testing.T) {
 	// storing the signing key fails
 	ofp := filepath.Join(ts.Dir, "out")
 	other, _, _ := CreateAccountKey(t)
-	skf := filepath.Join(ofp, "keys", "keys", aspk[:1], aspk[1:3], fmt.Sprintf("%s.nk", aspk))
+	aspkID := store.CanonicalKeyID(aspk)
+	apkID := store.CanonicalKeyID(apk)
+	skf := filepath.Join(ofp, "keys", "keys", aspkID[:1], aspkID[1:3], fmt.Sprintf("%s.nk", aspkID))
 	require.NoError(t, MaybeMakeDir(filepath.Dir(skf)))
 	require.NoError(t, WriteFile(skf, other))
 
@@ -276,13 +284,13 @@ func Test_FixAccountKeyStoreError(t *testing.T) {
 	report := out.Out + out.Err + err.Error()
 
 	// the error names the key that failed, not the account
-	require.Contains(t, report, fmt.Sprintf("error storing key %s", aspk))
-	require.NotContains(t, report, fmt.Sprintf("error storing key %s", apk))
+	require.Contains(t, report, fmt.Sprintf("error storing key %s", aspkID))
+	require.NotContains(t, report, fmt.Sprintf("error storing key %s", apkID))
 	// the failed key is not reported as stored
-	require.NotContains(t, report, fmt.Sprintf("stored key %s", aspk))
+	require.NotContains(t, report, fmt.Sprintf("stored key %s", aspkID))
 	// the account key itself was fine
-	require.Contains(t, report, fmt.Sprintf("stored key %s", apk))
-	akf := filepath.Join(ofp, "keys", "keys", apk[:1], apk[1:3], fmt.Sprintf("%s.nk", apk))
+	require.Contains(t, report, fmt.Sprintf("stored key %s", apkID))
+	akf := filepath.Join(ofp, "keys", "keys", apkID[:1], apkID[1:3], fmt.Sprintf("%s.nk", apkID))
 	require.FileExists(t, akf)
 
 	// the existing file was left alone
@@ -323,7 +331,7 @@ func Test_FixLoadsXKeyFormats(t *testing.T) {
 			require.NoError(t, WriteFile(fp, []byte(content)))
 			p := &FixCmd{Keys: map[string]string{}}
 			require.NoError(t, p.LoadNKey(fp))
-			require.Equal(t, seed, p.Keys[xpub])
+			require.Equal(t, seed, p.Keys[store.CanonicalKeyID(xpub)])
 		})
 	}
 }

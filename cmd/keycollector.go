@@ -84,7 +84,7 @@ func (p *KeyCollectorParams) handleOperator(ctx ActionCtx) (KeyList, error) {
 	for _, k := range oc.SigningKeys {
 		var sk Key
 		sk.Name = oc.Name
-		sk.Pub = k
+		sk.Pub = store.CanonicalKeyID(k)
 		sk.Signing = true
 		sk.ExpectedKind = nkeys.PrefixByteOperator
 		sk.Resolve(sctx.KeyStore)
@@ -108,7 +108,10 @@ func (p *KeyCollectorParams) handleAccount(ctx ActionCtx, parent string, name st
 	aki.Parent = parent
 	aki.Name = ac.Name
 	aki.ExpectedKind = nkeys.PrefixByteAccount
-	aki.Pub = ac.Subject
+	aki.Pub = ac.PrincipalID()
+	if aki.Pub == "" {
+		aki.Pub = ac.Subject
+	}
 	aki.Jwt, err = s.ReadRawAccountClaim(name)
 	if err != nil {
 		return nil, err
@@ -119,7 +122,8 @@ func (p *KeyCollectorParams) handleAccount(ctx ActionCtx, parent string, name st
 	for k := range ac.SigningKeys {
 		var ask Key
 		ask.Name = ac.Name
-		ask.Pub = k
+		ask.Pub = store.CanonicalKeyID(k)
+		ask.ExpectedKind = nkeys.PrefixByteAccount
 		ask.Signing = true
 		ask.Resolve(ks)
 		keys = append(keys, &ask)
@@ -127,7 +131,8 @@ func (p *KeyCollectorParams) handleAccount(ctx ActionCtx, parent string, name st
 	if ac.Authorization.XKey != "" {
 		var ask Key
 		ask.Name = ac.Name
-		ask.Pub = ac.Authorization.XKey
+		ask.Pub = store.CanonicalKeyID(ac.Authorization.XKey)
+		ask.ExpectedKind = nkeys.PrefixByteCurve
 		ask.Curve = true
 		ask.Resolve(ks)
 		keys = append(keys, &ask)
@@ -293,6 +298,7 @@ func (p *KeyCollectorParams) Run(ctx ActionCtx) (KeyList, error) {
 type Key struct {
 	Name         string           `json:"name"`
 	Pub          string           `json:"pub"`
+	Alg          string           `json:"alg,omitempty"`
 	Parent       string           `json:"parent,omitempty"`
 	ExpectedKind nkeys.PrefixByte `json:"expected_kind"`
 	Signing      bool             `json:"signing"`
@@ -303,11 +309,16 @@ type Key struct {
 }
 
 func (k *Key) Resolve(ks store.KeyStore) {
+	if alg := nkeys.Algorithm(k.Pub); alg != nkeys.AlgUnknown {
+		k.Alg = alg.String()
+	}
 	kp, _ := ks.GetKeyPair(k.Pub)
 	if kp != nil {
 		k.KeyPath = ks.GetKeyPath(k.Pub)
-		pk, _ := kp.PublicKey()
-		k.Invalid = pk != k.Pub
+		k.Invalid = !store.Match(k.Pub, kp)
+		if k.Alg == "" {
+			k.Alg = kp.Algorithm().String()
+		}
 	}
 }
 

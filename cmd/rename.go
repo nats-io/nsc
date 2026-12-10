@@ -118,7 +118,7 @@ func (p *RenameAccountParams) Validate(ctx ActionCtx) error {
 	if _, err := os.Stat(cdir); os.IsExist(err) {
 		return fmt.Errorf("creds dir %q already exists", cdir)
 	}
-	return p.SignerParams.Resolve(ctx)
+	return p.SignerParams.ResolveForAccount(ctx, ac, "")
 }
 
 func (p *RenameAccountParams) copyAccount(ctx ActionCtx) (store.Status, error) {

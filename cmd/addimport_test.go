@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nsc/v2/cmd/store"
 	"github.com/stretchr/testify/require"
 )
 
@@ -104,7 +105,7 @@ func Test_AddImportInteractive(t *testing.T) {
 
 	akp := ts.GetAccountKey(t, "A")
 	require.NotNil(t, akp)
-	apub, err := akp.PublicKey()
+	apub, err := akp.ID()
 	require.NoError(t, err)
 
 	ts.AddAccount(t, "B")
@@ -138,7 +139,7 @@ func Test_AddImportGeneratingTokenInteractive(t *testing.T) {
 
 	akp := ts.GetAccountKey(t, "A")
 	require.NotNil(t, akp)
-	apub, err := akp.PublicKey()
+	apub, err := akp.ID()
 	require.NoError(t, err)
 
 	ts.AddAccount(t, "B")
@@ -168,7 +169,7 @@ func Test_AddServiceImportGeneratingTokenInteractive(t *testing.T) {
 
 	akp := ts.GetAccountKey(t, "A")
 	require.NotNil(t, akp)
-	apub, err := akp.PublicKey()
+	apub, err := akp.ID()
 	require.NoError(t, err)
 
 	ts.AddAccount(t, "B")
@@ -234,7 +235,7 @@ func Test_AddImport_PublicInteractive(t *testing.T) {
 
 	akp := ts.GetAccountKey(t, "A")
 	require.NotNil(t, akp)
-	apub, err := akp.PublicKey()
+	apub, err := akp.ID()
 	require.NoError(t, err)
 
 	ts.AddAccount(t, "B")
@@ -267,7 +268,7 @@ func Test_AddImport_PublicImportsInteractive(t *testing.T) {
 
 	akp := ts.GetAccountKey(t, "A")
 	require.NotNil(t, akp)
-	apub, err := akp.PublicKey()
+	apub, err := akp.ID()
 	require.NoError(t, err)
 
 	ts.AddAccount(t, "B")
@@ -322,10 +323,10 @@ func Test_AddImportWithSigningKeyToken(t *testing.T) {
 	require.NoError(t, err)
 
 	// decode the activation
-	acc, err := jwt.DecodeActivationClaims(token)
+	acc, err := ts.Store.DecodeActivationClaims(token, "A")
 	require.NoError(t, err)
 	// issuer is the signing key
-	require.Equal(t, acc.Issuer, pk)
+	require.Equal(t, acc.Issuer, store.CanonicalKeyID(pk))
 	// issuer account is account A
 	ac, err := ts.Store.ReadAccountClaim("A")
 	require.NoError(t, err)
@@ -377,7 +378,7 @@ func Test_AddImport_LocalImportsInteractive(t *testing.T) {
 
 	akp := ts.GetAccountKey(t, "A")
 	require.NotNil(t, akp)
-	apub, err := akp.PublicKey()
+	apub, err := akp.ID()
 	require.NoError(t, err)
 
 	ts.AddAccount(t, "B")
