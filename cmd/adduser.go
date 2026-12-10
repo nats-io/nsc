@@ -76,6 +76,7 @@ nsc add user --name <n> --allow-pub-response=5
 
 	cmd.Flags().StringVarP(&params.userName, "name", "n", "", "name to assign the user")
 	cmd.Flags().StringVarP(&params.pkOrPath, "public-key", "k", "", "public key identifying the user")
+	cmd.Flags().StringVar(&params.algStr, "alg", "", signingAlgUsage)
 
 	cmd.Flags().BoolVarP(&params.bearer, "bearer", "", false, "no connect challenge required for user")
 
@@ -101,6 +102,7 @@ type AddUserParams struct {
 	bearer        bool
 	userName      string
 	pkOrPath      string
+	algStr        string
 	kp            nkeys.KeyPair
 }
 
@@ -185,19 +187,36 @@ func validUserSigners(ctx ActionCtx, accName string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	strict := opc.StrictSigningKeyUsage || ac.StrictSigningKeyUsage
 	var signers []string
-	if !opc.StrictSigningKeyUsage && ctx.StoreCtx().KeyStore.HasPrivateKey(ac.Subject) {
-		signers = append(signers, ac.Subject)
+	pid := ac.PrincipalID()
+	if !strict && pid != "" && ctx.StoreCtx().KeyStore.HasPrivateKey(pid) {
+		signers = append(signers, pid)
 	}
 	for signingKey := range ac.SigningKeys {
 		if ctx.StoreCtx().KeyStore.HasPrivateKey(signingKey) {
-			signers = append(signers, signingKey)
+			signers = append(signers, store.CanonicalKeyID(signingKey))
 		}
 	}
-	if opc.StrictSigningKeyUsage && len(ac.SigningKeys) == 0 {
-		return nil, errors.New("operator requires signing keys but account does not have any configured")
+	if strict && len(ac.SigningKeys) == 0 {
+		if opc.StrictSigningKeyUsage {
+			return nil, errors.New("operator requires signing keys but account does not have any configured")
+		}
+		return nil, errors.New("account requires signing keys but does not have any configured")
 	}
 	return signers, nil
+}
+
+// userIsPostQuantum reports whether the user asked for a post-quantum user
+// key, with --alg or with a key. With neither, the user key takes the
+// algorithm of the signer.
+func (p *AddUserParams) userIsPostQuantum() bool {
+	if p.pkOrPath != "" {
+		kp, err := store.ResolveKey(p.pkOrPath)
+		return err == nil && kp != nil && kp.Algorithm().IsPostQuantum()
+	}
+	alg, err := parseKeyAlg(p.algStr)
+	return err == nil && alg.IsPostQuantum()
 }
 
 func (p *AddUserParams) PostInteractive(_ ActionCtx) error {
@@ -230,15 +249,26 @@ func (p *AddUserParams) Validate(ctx ActionCtx) error {
 	if err != nil {
 		return err
 	}
-	if o.StrictSigningKeyUsage && len(claim.SigningKeys) == 0 {
-		return errors.New("unable to issue users when operator requires signing keys and the account has none")
+	strict := o.StrictSigningKeyUsage || claim.StrictSigningKeyUsage
+	if strict && len(claim.SigningKeys) == 0 {
+		if o.StrictSigningKeyUsage {
+			return errors.New("unable to issue users when operator requires signing keys and the account has none")
+		}
+		return errors.New("unable to issue users when account requires signing keys and has none")
 	}
 
 	if err = p.AccountContextParams.Validate(ctx); err != nil {
 		return err
 	}
 
+	// a classical key cannot sign a post-quantum user
+	if p.userIsPostQuantum() {
+		p.SignerParams.SetRequirePostQuantum(true)
+	}
 	if err = p.SignerParams.Resolve(ctx); err != nil {
+		return err
+	}
+	if err := checkAccountSigner(p.signerKP, claim, strict, p.AccountContextParams.Name, "users"); err != nil {
 		return err
 	}
 
@@ -259,7 +289,15 @@ func (p *AddUserParams) Validate(ctx ActionCtx) error {
 			return errors.New("invalid user key")
 		}
 	} else {
-		p.kp, err = nkeys.CreatePair(nkeys.PrefixByteUser)
+		defaultAlg := nkeys.AlgMLDSA44
+		if p.signerKP != nil {
+			defaultAlg = p.signerKP.Algorithm()
+		}
+		alg, err := parseSigningAlg(p.algStr, defaultAlg)
+		if err != nil {
+			return err
+		}
+		p.kp, err = nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, alg)
 		if err != nil {
 			return err
 		}
@@ -282,8 +320,8 @@ func signerKeyIsScoped(ctx ActionCtx, accountName string, signerKP nkeys.KeyPair
 	if err != nil {
 		return false
 	}
-	// extract the signer public key
-	pk, err := signerKP.PublicKey()
+	// extract the signer canonical ID
+	pk, err := signerKP.ID()
 	if err != nil {
 		return false
 	}
@@ -302,8 +340,8 @@ func checkUserForScope(ctx ActionCtx, accountName string, signerKP nkeys.KeyPair
 	if err != nil {
 		return err
 	}
-	// extract the signer public key
-	pk, err := signerKP.PublicKey()
+	// extract the signer canonical ID
+	pk, err := signerKP.ID()
 	if err != nil {
 		return err
 	}
@@ -377,6 +415,7 @@ func (p *AddUserParams) Run(ctx ActionCtx) (store.Status, error) {
 	}
 	if r.HasNoErrors() {
 		r.AddOK("added user %q to account %q", p.userName, p.AccountContextParams.Name)
+		warnIfSigningWithRootKey(ctx, r, p.signerKP, p.AccountContextParams.Name)
 	}
 	return r, nil
 }
@@ -390,7 +429,7 @@ func (p *AddUserParams) generateUserClaim(ctx ActionCtx, r *store.Report, scoped
 	uc.Name = p.userName
 	uc.SetScoped(scoped)
 
-	spk, err := p.signerKP.PublicKey()
+	spk, err := p.signerKP.ID()
 	if err != nil {
 		return nil, err
 	}

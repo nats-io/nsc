@@ -62,6 +62,7 @@ func createInitCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&params.Name, "name", "n", "", "name used for the operator, account and user")
 	cmd.Flags().StringVarP(&params.AccountServerURL, "url", "u", "", "operator account server url")
 	cmd.Flags().StringVarP(&params.ManagedOperatorName, "remote-operator", "o", "", "remote well-known operator")
+	cmd.Flags().StringVar(&params.Alg, "alg", "", signingAlgUsage)
 	HoistRootFlags(cmd)
 	return cmd
 }
@@ -75,6 +76,8 @@ type InitCmdParams struct {
 	Dir                 string
 	Name                string
 	ManagedOperatorName string
+	Alg                 string
+	alg                 nkeys.Alg
 	CreateOperator      bool
 	Operator            keys
 	SystemAccount       keys
@@ -94,6 +97,11 @@ type InitCmdParams struct {
 
 func (p *InitCmdParams) init(cmd *cobra.Command) error {
 	var err error
+	p.alg, err = parseSigningAlg(p.Alg, nkeys.AlgMLDSA44)
+	if err != nil {
+		return err
+	}
+
 	// if they didn't provide any values, prompt - this is first contact
 	if !cmd.Flag("dir").Changed &&
 		!cmd.Flag("name").Changed &&
@@ -246,7 +254,7 @@ func (p *InitCmdParams) createStore(cmd *cobra.Command) error {
 	onk.Name = p.Name
 
 	if p.CreateOperator {
-		p.Operator.KP, err = nkeys.CreateOperator()
+		p.Operator.KP, err = nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, p.alg)
 		if err != nil {
 			return err
 		}
@@ -311,13 +319,14 @@ func createSystemAccount(s *store.Context, opKp nkeys.KeyPair) (*keys, *keys, er
 	var sig keys
 	var usr keys
 	var err error
+	alg := opKp.Algorithm()
 	// create system account, signed by this operator
-	if acc.KP, err = nkeys.CreateAccount(); err != nil {
+	if acc.KP, err = nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, alg); err != nil {
 		return nil, nil, err
 	} else if acc.PubKey, err = acc.KP.PublicKey(); err != nil {
 		return nil, nil, err
 	}
-	if sig.KP, err = nkeys.CreateAccount(); err != nil {
+	if sig.KP, err = nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, alg); err != nil {
 		return nil, nil, err
 	} else if sig.PubKey, err = sig.KP.PublicKey(); err != nil {
 		return nil, nil, err
@@ -355,14 +364,14 @@ func createSystemAccount(s *store.Context, opKp nkeys.KeyPair) (*keys, *keys, er
 		return nil, nil, err
 	}
 	// create system account user and creds
-	if usr.KP, err = nkeys.CreateUser(); err != nil {
+	if usr.KP, err = nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, alg); err != nil {
 		return nil, nil, err
 	} else if usr.PubKey, err = usr.KP.PublicKey(); err != nil {
 		return nil, nil, err
 	}
 	sysUsrClaim := jwt.NewUserClaims(usr.PubKey)
 	sysUsrClaim.Name = "sys"
-	sysUsrClaim.IssuerAccount = acc.PubKey
+	sysUsrClaim.IssuerAccount = sysAccClaim.Subject
 	if sysUsrJwt, err := sysUsrClaim.Encode(sig.KP); err != nil {
 		return nil, nil, err
 	} else if _, err := s.Store.StoreClaim([]byte(sysUsrJwt)); err != nil {
@@ -396,7 +405,7 @@ func (p *InitCmdParams) setOperatorDefaults(ctx ActionCtx) error {
 			return err
 		}
 		oc.OperatorServiceURLs.Add("nats://localhost:4222")
-		oc.SystemAccount = p.SystemAccount.PubKey
+		oc.SystemAccount = store.CanonicalKeyID(p.SystemAccount.PubKey)
 		token, err := oc.Encode(p.Operator.KP)
 		if err != nil {
 			return err
@@ -418,7 +427,15 @@ func (p *InitCmdParams) setOperatorDefaults(ctx ActionCtx) error {
 
 func (p *InitCmdParams) createAccount(ctx ActionCtx) (*store.Report, error) {
 	var err error
-	p.Account.KP, err = nkeys.CreateAccount()
+	alg := p.alg
+	if p.CreateOperator && p.Operator.KP != nil {
+		alg = p.Operator.KP.Algorithm()
+	} else if p.Alg == "" {
+		if oc, oerr := ctx.StoreCtx().Store.ReadOperatorClaim(); oerr == nil && oc != nil {
+			alg = signingAlgFromKey(oc.Subject)
+		}
+	}
+	p.Account.KP, err = nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, alg)
 	if err != nil {
 		return nil, err
 	}
@@ -446,7 +463,7 @@ func (p *InitCmdParams) createAccount(ctx ActionCtx) (*store.Report, error) {
 
 func (p *InitCmdParams) createUser(ctx ActionCtx) error {
 	var err error
-	p.User.KP, err = nkeys.CreateUser()
+	p.User.KP, err = nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, p.Account.KP.Algorithm())
 	if err != nil {
 		return err
 	}
@@ -487,8 +504,8 @@ func (p *InitCmdParams) Run(ctx ActionCtx) (store.Status, error) {
 			return nil, err
 		}
 		r.AddOK("created operator %s", p.Name)
-		r.AddOK("created system_account: name:SYS id:%s", p.SystemAccount.PubKey)
-		r.AddOK("created system account user: name:sys id:%s", p.SystemUser.PubKey)
+		r.AddOK("created system_account: name:SYS id:%s", store.CanonicalKeyID(p.SystemAccount.PubKey))
+		r.AddOK("created system account user: name:sys id:%s", store.CanonicalKeyID(p.SystemUser.PubKey))
 		r.AddOK("system account user creds file stored in %#q", AbbrevHomePaths(p.SystemUser.CredsPath))
 	} else {
 		r.AddOK("add managed operator %s", GetConfig().Operator)

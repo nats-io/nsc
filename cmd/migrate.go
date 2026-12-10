@@ -14,6 +14,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -46,6 +47,7 @@ func createMigrateCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&params.url, "url", "u", "", "path or url to import jwt from")
 	cmd.Flags().StringVarP(&params.storeDir, "operator-dir", "", "", "path to an operator dir - all accounts are migrated")
 	cmd.Flags().BoolVarP(&params.overwrite, "force", "F", false, "overwrite accounts with the same name")
+	cmd.Flags().StringVar(&params.issuerKey, "issuer-key", "", "full public key or seed of the foreign post-quantum operator to verify the migrated account JWT")
 	return cmd
 }
 
@@ -57,6 +59,7 @@ type MigrateCmdParams struct {
 	url       string
 	storeDir  string
 	overwrite bool
+	issuerKey string
 	Jobs      []*MigrateJob
 }
 
@@ -118,10 +121,13 @@ func (p *MigrateCmdParams) Load(ctx ActionCtx) error {
 		}
 		for _, n := range names {
 			mj := NewMigrateJob(filepath.Join(p.storeDir, store.Accounts, n, store.JwtName(n)), p.overwrite)
+			mj.sourceStore = s
+			mj.issuerKey = p.issuerKey
 			p.Jobs = append(p.Jobs, &mj)
 		}
 	} else {
 		mj := NewMigrateJob(p.url, p.overwrite)
+		mj.issuerKey = p.issuerKey
 		p.Jobs = append(p.Jobs, &mj)
 	}
 
@@ -172,6 +178,8 @@ type MigrateJob struct {
 	operator      string
 	migratedUsers []*jwt.UserClaims
 	overwrite     bool
+	issuerKey     string
+	sourceStore   *store.Store
 
 	status store.Status
 }
@@ -185,11 +193,60 @@ func (j *MigrateJob) OK() bool {
 	return code == store.OK || code == store.NONE
 }
 
-func (j *MigrateJob) getAccountKeys() []string {
+func accountKeys(ac *jwt.AccountClaims) []string {
 	var keys []string
-	keys = append(keys, j.claim.Subject)
-	keys = append(keys, j.claim.SigningKeys.Keys()...)
+	if pid := ac.PrincipalID(); pid != "" {
+		keys = append(keys, pid)
+	}
+	if ac.Subject != "" && (len(keys) == 0 || keys[0] != ac.Subject) {
+		keys = append(keys, ac.Subject)
+	}
+	keys = append(keys, ac.SigningKeys.Keys()...)
 	return keys
+}
+
+func decodeAccountForMigrate(ctx ActionCtx, token string, sourceStore *store.Store, issuerKey string) (*jwt.AccountClaims, error) {
+	if issuerKey != "" {
+		kp, kerr := store.ResolveKey(issuerKey)
+		if kerr != nil || kp == nil {
+			return nil, fmt.Errorf("failed to resolve --issuer-key: %v", kerr)
+		}
+		pub, perr := kp.PublicKey()
+		if perr != nil {
+			return nil, fmt.Errorf("failed to extract public key from --issuer-key: %v", perr)
+		}
+		decoded, derr := jwt.DecodeWithKey(strings.TrimSpace(token), pub)
+		if derr != nil {
+			return nil, derr
+		}
+		mac, ok := decoded.(*jwt.AccountClaims)
+		if !ok {
+			return nil, errors.New("not account claim")
+		}
+		return mac, nil
+	}
+	if sourceStore != nil {
+		if mac, merr := sourceStore.DecodeAccountClaims(token); merr == nil {
+			return mac, nil
+		}
+	}
+	ac, err := ctx.StoreCtx().Store.DecodeAccountClaims(token)
+	if err == nil {
+		return ac, nil
+	}
+	if !errors.Is(err, jwt.ErrIssuerKeyRequired) {
+		return nil, err
+	}
+	// Check other local operators in case migrating between local operator stores.
+	cfg := GetConfig()
+	for _, opName := range cfg.ListOperators() {
+		if s, serr := cfg.LoadStore(opName); serr == nil {
+			if mac, merr := s.DecodeAccountClaims(token); merr == nil {
+				return mac, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("%w (supply --issuer-key with the source operator's full public key to verify before migrating)", err)
 }
 
 func (j *MigrateJob) Load(ctx ActionCtx) {
@@ -209,7 +266,7 @@ func (j *MigrateJob) Load(ctx ActionCtx) {
 		j.status = store.ErrorStatus("error parsing JWT: %v", err)
 		return
 	}
-	j.claim, err = jwt.DecodeAccountClaims(j.accountToken)
+	j.claim, err = decodeAccountForMigrate(ctx, j.accountToken, j.sourceStore, j.issuerKey)
 	if err != nil {
 		j.status = store.ErrorStatus("error decoding JWT: %v", err)
 		return
@@ -255,7 +312,7 @@ func (j *MigrateJob) Validate(ctx ActionCtx) {
 		return
 	}
 
-	keys := j.getAccountKeys()
+	keys := accountKeys(j.claim)
 	var hasOne bool
 	for _, k := range keys {
 		kp, _ := ctx.StoreCtx().KeyStore.GetKeyPair(k)
@@ -279,16 +336,14 @@ func (j *MigrateJob) Run(ctx ActionCtx) {
 		j.status = store.ErrorStatus("%v", err)
 		return
 	}
-	ac, err := jwt.DecodeAccountClaims(token)
+	ac, err := decodeAccountForMigrate(ctx, token, j.sourceStore, j.issuerKey)
 	if err != nil {
 		j.status = store.ErrorStatus("%v", err)
 		return
 	}
 
 	if ctx.StoreCtx().Store.IsManaged() {
-		var keys []string
-		keys = append(keys, ac.Subject)
-		keys = append(keys, ac.SigningKeys.Keys()...)
+		keys := accountKeys(ac)
 
 		// need to sign it with any key we can get
 		var kp nkeys.KeyPair
@@ -306,6 +361,22 @@ func (j *MigrateJob) Run(ctx ActionCtx) {
 		if err != nil {
 			j.status = store.ErrorStatus("%v", err)
 			return
+		}
+	} else if op, oerr := ctx.StoreCtx().Store.ReadOperatorClaim(); oerr == nil && op != nil && !op.DidSign(ac) {
+		var opSigners []string
+		for _, k := range op.SigningKeys {
+			opSigners = append(opSigners, store.CanonicalKeyID(k))
+		}
+		if !op.StrictSigningKeyUsage {
+			opSigners = append(opSigners, op.Subject)
+		}
+		if opKP := storedSigner(ctx.StoreCtx().KeyStore, opSigners, false); opKP != nil {
+			defer opKP.Wipe()
+			j.accountToken, err = ac.Encode(opKP)
+			if err != nil {
+				j.status = store.ErrorStatus("%v", err)
+				return
+			}
 		}
 	}
 
@@ -338,7 +409,7 @@ func (j *MigrateJob) Run(ctx ActionCtx) {
 						j.status = store.ErrorStatus("%v", err)
 						return
 					}
-					uc, err := jwt.DecodeUserClaims(s)
+					uc, err := ctx.StoreCtx().Store.DecodeUserClaims(s, ac.Name)
 					if err != nil {
 						j.status = store.ErrorStatus("%v", err)
 						return

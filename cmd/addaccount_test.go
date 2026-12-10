@@ -90,7 +90,7 @@ func validateAddAccountClaims(t *testing.T, ts *TestStore) {
 	_, err = kp.Seed()
 	require.NoError(t, err, "stored key should be a seed")
 
-	pub, err := kp.PublicKey()
+	pub, err := kp.ID()
 	require.NoError(t, err)
 	require.Equal(t, ac.Subject, pub, "public key is subject")
 
@@ -101,7 +101,7 @@ func validateAddAccountClaims(t *testing.T, ts *TestStore) {
 		okp = kp
 	}
 
-	oppub, err := okp.PublicKey()
+	oppub, err := okp.ID()
 	require.NoError(t, err, "getting public key for operator")
 	require.Equal(t, ac.Issuer, oppub, "operator signed it")
 
@@ -147,10 +147,11 @@ func Test_AddAccountManagedStoreWithSigningKey(t *testing.T) {
 	require.NoError(t, err)
 	accJWT, err := os.ReadFile(filepath.Join(ts.StoreDir, "O", "accounts", "A", "A.jwt"))
 	require.NoError(t, err)
-	ac, err := jwt.DecodeAccountClaims(string(accJWT))
+	rawAC, err := jwt.DecodeWithKey(string(accJWT), psk)
 	require.NoError(t, err)
+	ac := rawAC.(*jwt.AccountClaims)
 	require.False(t, ac.IsSelfSigned())
-	require.Equal(t, ac.Issuer, psk)
+	require.Equal(t, ac.Issuer, store.CanonicalKeyID(psk))
 	require.True(t, oc.DidSign(ac))
 	// sign with the account key
 	inputs = []interface{}{"B", true, "0", "0", 1, string(s1)}
@@ -184,9 +185,9 @@ func Test_AddAccountInteractiveSigningKey(t *testing.T) {
 
 	ac, err := ts.Store.ReadAccountClaim("A")
 	require.NoError(t, err)
-	require.Equal(t, ac.Issuer, pk1)
+	require.Equal(t, ac.Issuer, store.CanonicalKeyID(pk1))
 	require.True(t, oc.DidSign(ac))
-	require.Equal(t, pk1, ac.Issuer)
+	require.Equal(t, store.CanonicalKeyID(pk1), ac.Issuer)
 }
 
 func Test_AddAccountNameArg(t *testing.T) {
@@ -228,15 +229,17 @@ func Test_AddManagedAccountWithExistingKey(t *testing.T) {
 	require.NoError(t, err)
 	pk, err := kp.PublicKey()
 	require.NoError(t, err)
+	id, err := kp.ID()
+	require.NoError(t, err)
 
 	_, err = ExecuteCmd(CreateAddAccountCmd(), "A", "--public-key", pk)
 	require.NoError(t, err)
 
 	// inspect the pushed JWT before it was resigned
-	ac, err := jwt.DecodeAccountClaims(string(m[fmt.Sprintf("SRC_%s", pk)]))
+	ac, err := jwt.DecodeAccountClaims(string(m[fmt.Sprintf("SRC_%s", id)]))
 	require.NoError(t, err)
-	require.Equal(t, pk, ac.Subject)
-	require.Equal(t, pk, ac.Issuer)
+	require.Equal(t, id, ac.Subject)
+	require.Equal(t, id, ac.Issuer)
 }
 
 func Test_AddAccountWithSigningKeyOnly(t *testing.T) {

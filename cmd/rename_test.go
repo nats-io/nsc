@@ -14,7 +14,6 @@
 package cmd
 
 import (
-	"github.com/nats-io/jwt/v2"
 	"github.com/stretchr/testify/require"
 	"testing"
 )
@@ -90,14 +89,14 @@ func Test_RenameManagedAccount(t *testing.T) {
 
 	ts.AddAccount(t, "A")
 	pk := ts.GetAccountPublicKey(t, "A")
-	ac, err := jwt.DecodeAccountClaims(string(m[pk]))
+	ac, err := ts.Store.DecodeAccountClaims(string(m[pk]))
 	require.NoError(t, err)
 	require.Equal(t, pk, ac.Subject)
 	require.Equal(t, "A", ac.Name)
 
 	_, err = ExecuteCmd(createRenameAccountCmd(), []string{"A", "B", "--OK"}...)
 	require.NoError(t, err)
-	bc, err := jwt.DecodeAccountClaims(string(m[pk]))
+	bc, err := ts.Store.DecodeAccountClaims(string(m[pk]))
 	require.NoError(t, err)
 	require.Equal(t, pk, bc.Subject)
 	require.Equal(t, "B", bc.Name)

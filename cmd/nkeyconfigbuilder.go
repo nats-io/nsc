@@ -20,9 +20,14 @@ import (
 	"strings"
 
 	"github.com/nats-io/jwt/v2"
+
+	"github.com/nats-io/nsc/v2/cmd/store"
 )
 
 type NKeyConfigBuilder struct {
+	operatorClaim       *jwt.OperatorClaims
+	pendingAccounts     []string
+	pendingUsers        []string
 	accounts            accounts
 	accountToName       map[string]string
 	accountClaims       map[string]*jwt.AccountClaims
@@ -48,25 +53,92 @@ func (cb *NKeyConfigBuilder) SetSystemAccount(id string) error {
 	return errors.New("nkey configurations don't support system account")
 }
 
-func (cb *NKeyConfigBuilder) Add(rawClaim []byte) error {
-	token := string(rawClaim)
-	gc, err := jwt.DecodeGeneric(token)
+func (cb *NKeyConfigBuilder) resolveAccountIssuerKey(issuerID string) (string, bool) {
+	for _, ac := range cb.accountClaims {
+		if pub, ok := ac.ResolveKey(issuerID); ok {
+			return pub, true
+		}
+	}
+	return "", false
+}
+
+func (cb *NKeyConfigBuilder) verifyAndAddAccountToken(token string) error {
+	ut, err := jwt.ParseUnverified(token)
 	if err != nil {
 		return err
 	}
-	switch gc.ClaimType() {
+	c, err := store.VerifyToken(ut, cb.operatorClaim.ResolveKey)
+	if err != nil {
+		return err
+	}
+	cb.AddClaim(c.(*jwt.AccountClaims))
+	return nil
+}
+
+func (cb *NKeyConfigBuilder) verifyAndAddUserToken(token string) error {
+	ut, err := jwt.ParseUnverified(token)
+	if err != nil {
+		return err
+	}
+	c, err := store.VerifyToken(ut, cb.resolveAccountIssuerKey)
+	if err != nil {
+		return err
+	}
+	cb.AddClaim(c.(*jwt.UserClaims))
+	return nil
+}
+
+// verifyPendingUsers verifies the user tokens that came before their account.
+func (cb *NKeyConfigBuilder) verifyPendingUsers() error {
+	pending := cb.pendingUsers
+	cb.pendingUsers = nil
+	for _, tok := range pending {
+		if err := cb.verifyAndAddUserToken(tok); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (cb *NKeyConfigBuilder) Add(rawClaim []byte) error {
+	token := strings.TrimSpace(string(rawClaim))
+	ut, err := jwt.ParseUnverified(token)
+	if err != nil {
+		return err
+	}
+	switch ut.Type() {
+	case jwt.OperatorClaim:
+		c, err := ut.Verify(nil)
+		if err != nil {
+			return err
+		}
+		cb.operatorClaim = c.(*jwt.OperatorClaims)
+		pending := cb.pendingAccounts
+		cb.pendingAccounts = nil
+		for _, tok := range pending {
+			if err := cb.verifyAndAddAccountToken(tok); err != nil {
+				return err
+			}
+		}
+		if err := cb.verifyPendingUsers(); err != nil {
+			return err
+		}
 	case jwt.AccountClaim:
-		ac, err := jwt.DecodeAccountClaims(token)
-		if err != nil {
+		if err := cb.verifyAndAddAccountToken(token); err != nil {
+			if cb.operatorClaim == nil && errors.Is(err, jwt.ErrIssuerKeyRequired) {
+				cb.pendingAccounts = append(cb.pendingAccounts, token)
+				return nil
+			}
 			return err
 		}
-		cb.AddClaim(ac)
 	case jwt.UserClaim:
-		uc, err := jwt.DecodeUserClaims(token)
-		if err != nil {
+		if err := cb.verifyAndAddUserToken(token); err != nil {
+			if errors.Is(err, jwt.ErrIssuerKeyRequired) {
+				cb.pendingUsers = append(cb.pendingUsers, token)
+				return nil
+			}
 			return err
 		}
-		cb.AddClaim(uc)
 	}
 	return nil
 }
@@ -120,11 +192,28 @@ func (cb *NKeyConfigBuilder) Generate() ([]byte, error) {
 }
 
 func (cb *NKeyConfigBuilder) parse() error {
+	if len(cb.pendingAccounts) > 0 {
+		return fmt.Errorf("%w: operator JWT must be added to verify post-quantum account claims", jwt.ErrIssuerKeyRequired)
+	}
+	if err := cb.verifyPendingUsers(); err != nil {
+		return err
+	}
+	opStrict := cb.operatorClaim != nil && cb.operatorClaim.StrictSigningKeyUsage
 	for _, ac := range cb.accountClaims {
+		if cb.operatorClaim != nil && !cb.operatorClaim.DidSign(ac) {
+			return fmt.Errorf("account %q is not signed by an authorized operator key", ac.Name)
+		}
 		var a account
 		users := cb.userClaims[ac.Subject]
 		for _, uc := range users {
-			a.Users = append(a.Users, user{Nkey: uc.Subject})
+			if !ac.DidSignWithStrict(uc, opStrict) || ac.IsClaimRevoked(uc) {
+				continue
+			}
+			nkey := uc.SubjectPublicKey()
+			if nkey == "" {
+				nkey = uc.Subject
+			}
+			a.Users = append(a.Users, user{Nkey: nkey})
 		}
 
 		for _, exports := range ac.Exports {
@@ -145,12 +234,29 @@ func (cb *NKeyConfigBuilder) parse() error {
 				imprts := cb.srcToPrivateImports[ac.Subject]
 				for _, imprt := range imprts {
 					if imprt.Type == exports.Type && imprt.Subject.IsContainedIn(exports.Subject) {
-						ac, err := jwt.DecodeActivationClaims(imprt.Token)
+						var act *jwt.ActivationClaims
+						ut, err := jwt.ParseUnverified(imprt.Token)
 						if err != nil {
 							return err
 						}
-						an := cb.accountToName[ac.Subject]
-						a = append(a, an)
+						verified, err := store.VerifyToken(ut, ac.ResolveKey)
+						if err != nil {
+							return err
+						}
+						var ok bool
+						if act, ok = verified.(*jwt.ActivationClaims); !ok {
+							return errors.New("not activation claim")
+						}
+						if !ac.DidSignWithStrict(act, opStrict) {
+							continue
+						}
+						if scope, sok := ac.SigningKeys.GetScope(act.Issuer); sok && scope != nil {
+							continue
+						}
+						an := cb.accountToName[act.Subject]
+						if an != "" {
+							a = append(a, an)
+						}
 					}
 
 				}

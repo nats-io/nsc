@@ -280,7 +280,7 @@ func (p *EditExportParams) Validate(ctx ActionCtx) error {
 		return errors.New("allow trace is only applicable to services")
 	}
 
-	if err = p.SignerParams.Resolve(ctx); err != nil {
+	if err = p.SignerParams.ResolveForAccount(ctx, p.claim, ""); err != nil {
 		return err
 	}
 

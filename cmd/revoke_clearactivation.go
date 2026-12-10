@@ -192,7 +192,7 @@ func (p *RevokeClearActivationParams) Validate(ctx ActionCtx) error {
 	if p.export == nil {
 		return fmt.Errorf("unable to locate export")
 	}
-	return p.SignerParams.Resolve(ctx)
+	return p.SignerParams.ResolveForAccount(ctx, p.claim, "")
 }
 
 func (p *RevokeClearActivationParams) Run(ctx ActionCtx) (store.Status, error) {

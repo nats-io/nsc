@@ -25,6 +25,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nsc/v2/cmd/store"
 	"github.com/stretchr/testify/require"
 )
 
@@ -83,7 +84,7 @@ func TestDescribeAccountRaw(t *testing.T) {
 	out, err := ExecuteCmd(createDescribeAccountCmd())
 	require.NoError(t, err)
 
-	ac, err := jwt.DecodeAccountClaims(out.Out)
+	ac, err := ts.Store.DecodeAccountClaims(strings.TrimSpace(out.Out))
 	require.NoError(t, err)
 
 	require.NotNil(t, ac)
@@ -265,9 +266,9 @@ func TestDescribeAccount_Callout(t *testing.T) {
 
 	out, err := ExecuteCmd(createDescribeAccountCmd())
 	require.NoError(t, err)
-	require.Contains(t, out.Out, fmt.Sprintf(" | %s", uPK))
-	require.Contains(t, out.Out, fmt.Sprintf(" | %s", aPK))
-	require.Contains(t, out.Out, fmt.Sprintf(" | %s", xPK))
+	require.Contains(t, out.Out, fmt.Sprintf(" | %s", store.CanonicalKeyID(uPK)))
+	require.Contains(t, out.Out, fmt.Sprintf(" | %s", store.CanonicalKeyID(aPK)))
+	require.Contains(t, out.Out, fmt.Sprintf(" | %s", store.CanonicalKeyID(xPK)))
 }
 
 func TestDescribeAccount_SubjectEncoding(t *testing.T) {
@@ -399,7 +400,7 @@ func TestDescribeAccountMore(t *testing.T) {
 	require.Contains(t, stdout, "| Description | hello")
 	require.Contains(t, stdout, "| Info Url | https://example.com")
 	// order of the key may be unexpected, just find the key
-	require.Contains(t, stdout, signingKey)
+	require.Contains(t, stdout, store.CanonicalKeyID(signingKey))
 	require.Contains(t, stdout, "| Max Disk Storage | Unlimited")
 	require.Contains(t, stdout, "| Max Mem Storage | Unlimited")
 	require.Contains(t, stdout, "| Max Leaf Node Connections | 1")
@@ -409,7 +410,7 @@ func TestDescribeAccountMore(t *testing.T) {
 	require.Contains(t, stdout, "| hello | Stream | bar.> | fromA.>")
 	require.Contains(t, stdout, "| mapfoo | map.> | 20")
 
-	require.Contains(t, stdout, "| Key | "+issuer)
+	require.Contains(t, stdout, "| Key | "+store.CanonicalKeyID(issuer))
 	require.Contains(t, stdout, "| Role | nothing")
 	require.Contains(t, stdout, "| Description | no permissions")
 }

@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nsc/v2/cmd/store"
 	"github.com/stretchr/testify/require"
 )
 
@@ -92,8 +93,8 @@ func Test_DeleteAmbiguousImport(t *testing.T) {
 	_, bpk, _ := CreateAccountKey(t)
 	_, cpk, _ := CreateAccountKey(t)
 
-	ac.Imports.Add(&jwt.Import{Account: apk, Subject: "x", Type: jwt.Stream})
-	ac.Imports.Add(&jwt.Import{Account: bpk, Subject: "x", Type: jwt.Stream})
+	ac.Imports.Add(&jwt.Import{Account: store.CanonicalKeyID(apk), Subject: "x", Type: jwt.Stream})
+	ac.Imports.Add(&jwt.Import{Account: store.CanonicalKeyID(bpk), Subject: "x", Type: jwt.Stream})
 
 	vr := jwt.CreateValidationResults()
 	ac.Validate(vr)

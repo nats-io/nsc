@@ -115,7 +115,7 @@ func Test_MigrateManaged(t *testing.T) {
 
 	ac, err := ts.Store.ReadAccountClaim("A")
 	require.NoError(t, err)
-	require.Equal(t, opk, ac.Issuer)
+	require.Equal(t, store.CanonicalKeyID(opk), ac.Issuer)
 
 	uc, err := ts.Store.ReadUserClaim("A", "U")
 	require.NoError(t, err)

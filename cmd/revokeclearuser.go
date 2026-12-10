@@ -160,7 +160,7 @@ func (p *ClearRevokeUserParams) Validate(ctx ActionCtx) error {
 	if err := p.userKey.Valid(); err != nil {
 		return err
 	}
-	return p.SignerParams.Resolve(ctx)
+	return p.SignerParams.ResolveForAccount(ctx, p.claim, "")
 }
 
 func (p *ClearRevokeUserParams) Run(ctx ActionCtx) (store.Status, error) {

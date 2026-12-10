@@ -26,6 +26,7 @@ import (
 
 	"github.com/nats-io/jwt/v2"
 	jwtv1 "github.com/nats-io/jwt/v2/v1compat"
+	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
 	"github.com/nats-io/nsc/v2/cmd/store"
@@ -118,17 +119,19 @@ func TestAddOperatorInteractive(t *testing.T) {
 	require.FileExists(t, sys)
 	sysJWT, err := Read(sys)
 	require.NoError(t, err)
-	sysClaim, err := jwt.DecodeAccountClaims(string(sysJWT))
+	rawSys, err := jwt.DecodeWithKey(string(sysJWT), oc.SigningKeys[0])
 	require.NoError(t, err)
-	require.Equal(t, sysClaim.Issuer, oc.SigningKeys[0])
+	sysClaim := rawSys.(*jwt.AccountClaims)
+	require.Equal(t, sysClaim.Issuer, store.CanonicalKeyID(oc.SigningKeys[0]))
 
 	usr := filepath.Join(ts.StoreDir, "O", "accounts", "SYS", "users", "sys.jwt")
 	require.FileExists(t, usr)
 	usrJWT, err := Read(usr)
 	require.NoError(t, err)
-	usrClaim, err := jwt.DecodeUserClaims(string(usrJWT))
+	rawUsr, err := jwt.DecodeWithKey(string(usrJWT), sysClaim.SigningKeys.Keys()[0])
 	require.NoError(t, err)
-	_, ok := sysClaim.SigningKeys[usrClaim.Issuer]
+	usrClaim := rawUsr.(*jwt.UserClaims)
+	_, ok := sysClaim.SigningKeys.GetScope(usrClaim.Issuer)
 	require.True(t, ok)
 }
 
@@ -179,7 +182,7 @@ func Test_ImportOperatorFromURL(t *testing.T) {
 	ts.SwitchOperator(t, "O")
 	oo, err := ts.Store.ReadOperatorClaim()
 	require.NoError(t, err)
-	require.Equal(t, pub, oo.Subject)
+	require.Equal(t, store.CanonicalKeyID(pub), oo.Subject)
 	require.True(t, ts.Store.IsManaged())
 }
 
@@ -196,8 +199,8 @@ func Test_AddOperatorWithKey(t *testing.T) {
 	ts.SwitchOperator(t, "T")
 	oc, err := ts.Store.ReadOperatorClaim()
 	require.NoError(t, err)
-	require.Equal(t, pub, oc.Subject)
-	require.Equal(t, pub, oc.Issuer)
+	require.Equal(t, store.CanonicalKeyID(pub), oc.Subject)
+	require.Equal(t, store.CanonicalKeyID(pub), oc.Issuer)
 }
 
 func Test_AddOperatorWithKeyInteractive(t *testing.T) {
@@ -215,7 +218,7 @@ func Test_AddOperatorWithKeyInteractive(t *testing.T) {
 	ts.SwitchOperator(t, "T")
 	oc, err := ts.Store.ReadOperatorClaim()
 	require.NoError(t, err)
-	require.Equal(t, pub, oc.Subject)
+	require.Equal(t, store.CanonicalKeyID(pub), oc.Subject)
 }
 
 func Test_AddWellKnownOperator(t *testing.T) {
@@ -247,7 +250,7 @@ func Test_AddWellKnownOperator(t *testing.T) {
 	ts.SwitchOperator(t, "T")
 	oc, err := ts.Store.ReadOperatorClaim()
 	require.NoError(t, err)
-	require.Equal(t, opk, oc.Subject)
+	require.Equal(t, store.CanonicalKeyID(opk), oc.Subject)
 }
 
 func Test_AddNotWellKnownOperator(t *testing.T) {
@@ -276,7 +279,10 @@ func TestImportOperatorV2(t *testing.T) {
 	ts := NewEmptyStore(t)
 	defer ts.Done(t)
 
-	_, pub, kp := CreateOperatorKey(t)
+	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
+	require.NoError(t, err)
+	pub, err := kp.PublicKey()
+	require.NoError(t, err)
 	oc := jwtv1.NewOperatorClaims(pub)
 	oc.Name = "O"
 	token, err := oc.Encode(kp)
@@ -298,7 +304,7 @@ func TestImportReIssuedOperator(t *testing.T) {
 		require.NoError(t, err)
 		claim, err := s.ReadOperatorClaim()
 		require.NoError(t, err)
-		require.Equal(t, claim.Subject, pub)
+		require.Equal(t, claim.Subject, store.CanonicalKeyID(pub))
 	}
 
 	_, pubOld, kpOld := CreateOperatorKey(t)
@@ -314,7 +320,8 @@ func TestImportReIssuedOperator(t *testing.T) {
 
 	// simulate reissuing operator
 	_, pubNew, kpNew := CreateOperatorKey(t)
-	oc.Subject = pubNew
+	oc = jwt.NewOperatorClaims(pubNew)
+	oc.Name = "O"
 	token, err = oc.Encode(kpNew)
 	require.NoError(t, err)
 	tf = filepath.Join(ts.Dir, "Onew.jwt")

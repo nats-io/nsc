@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
 	"github.com/nats-io/nsc/v2/cmd/store"
 
@@ -34,8 +35,8 @@ func (p *AccountContextParams) BindFlags(cmd *cobra.Command) {
 func (p *AccountContextParams) SetDefaults(ctx ActionCtx) error {
 	config := GetConfig()
 	if p.Name != "" {
-		// if the name is a public account key, resolve it to the account name
-		if nkeys.IsValidPublicAccountKey(p.Name) {
+		// if the name is a public account key or canonical ID, resolve it to the account name
+		if store.IsPublicKey(nkeys.PrefixByteAccount, p.Name) {
 			resolved, err := p.resolveAccountByKey(ctx, p.Name)
 			if err != nil {
 				return err
@@ -85,12 +86,13 @@ func (p *AccountContextParams) resolveAccountByKey(ctx ActionCtx, key string) (s
 	if err != nil {
 		return "", err
 	}
+	target := store.CanonicalKeyID(key)
 	for _, name := range accounts {
 		ac, err := s.ReadAccountClaim(name)
 		if err != nil {
 			continue
 		}
-		if ac.Subject == key {
+		if ac.Subject == target || ac.PrincipalID() == target {
 			return name, nil
 		}
 	}
@@ -99,10 +101,21 @@ func (p *AccountContextParams) resolveAccountByKey(ctx ActionCtx, key string) (s
 
 func (p *AccountContextParams) setAccount(ctx ActionCtx, name string) error {
 	ac, err := ctx.StoreCtx().Store.ReadAccountClaim(name)
+	if err != nil && errors.Is(err, jwt.ErrIssuerKeyRequired) {
+		if raw, rerr := ctx.StoreCtx().Store.ReadRawAccountClaim(name); rerr == nil {
+			if uac, ok := store.UnverifiedClaims[*jwt.AccountClaims](string(raw)); ok {
+				ac = uac
+				err = nil
+			}
+		}
+	}
 	if err != nil && !store.IsNotExist(err) {
 		return err
 	}
 	p.Name = name
-	ctx.StoreCtx().Account.PublicKey = ac.Subject
+	ctx.StoreCtx().Account.Name = name
+	if ac != nil {
+		ctx.StoreCtx().Account.PublicKey = ac.Subject
+	}
 	return nil
 }

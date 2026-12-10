@@ -37,6 +37,7 @@ func createEditOperatorCmd() *cobra.Command {
 		},
 	}
 	params.signingKeys.BindFlags("sk", "", nkeys.PrefixByteOperator, cmd)
+	cmd.Flags().StringVar(&params.algStr, "alg", "", signingAlgUsage)
 	cmd.Flags().StringSliceVarP(&params.rmSigningKeys, "rm-sk", "", nil, "remove signing key - comma separated list or option can be specified multiple times")
 	cmd.Flags().StringSliceVarP(&params.tags, "tag", "", nil, "add tags for user - comma separated list or option can be specified multiple times")
 	cmd.Flags().StringSliceVarP(&params.rmTags, "rm-tag", "", nil, "remove tag - comma separated list or option can be specified multiple times")
@@ -67,11 +68,13 @@ type EditOperatorParams struct {
 	rmServiceURLs []string
 	signingKeys   SigningKeysParams
 	rmSigningKeys []string
+	algStr        string
 	reqSk         bool
 }
 
 func (p *EditOperatorParams) SetDefaults(ctx ActionCtx) error {
 	p.SignerParams.SetDefaults(nkeys.PrefixByteOperator, false, ctx)
+	p.SignerParams.SetAllowOperatorRootInStrictMode(true)
 
 	if !InteractiveFlag && ctx.NothingToDo("sk", "rm-sk", "start", "expiry", "tag", "rm-tag", "account-jwt-server-url", "service-url", "rm-service-url", "system-account", "require-signing-keys", "rm-account-jwt-server-url") {
 		ctx.CurrentCmd().SilenceUsage = false
@@ -92,15 +95,16 @@ func (p *EditOperatorParams) Load(ctx ActionCtx) error {
 		return fmt.Errorf("no operator %q found", name)
 	}
 
-	d, err := ctx.StoreCtx().Store.Read(store.JwtName(name))
+	oc, err := ctx.StoreCtx().Store.ReadOperatorClaim()
 	if err != nil {
 		return err
 	}
 
-	oc, err := jwt.DecodeOperatorClaims(string(d))
+	alg, err := parseSigningAlg(p.algStr, signingAlgFromKey(oc.Subject))
 	if err != nil {
 		return err
 	}
+	p.signingKeys.SetAlg(alg)
 
 	if p.asu == "" {
 		p.asu = oc.AccountServerURL
@@ -190,7 +194,7 @@ func (p *EditOperatorParams) PostInteractive(ctx ActionCtx) error {
 
 func (p *EditOperatorParams) setSystemAccount(ctx ActionCtx) error {
 	if p.sysAcc != "" {
-		if !nkeys.IsValidPublicAccountKey(p.sysAcc) {
+		if !store.IsPublicKey(nkeys.PrefixByteAccount, p.sysAcc) {
 			if acc, err := ctx.StoreCtx().Store.ReadAccountClaim(p.sysAcc); err != nil {
 				return err
 			} else {
@@ -209,6 +213,8 @@ func (p *EditOperatorParams) setSystemAccount(ctx ActionCtx) error {
 				}
 				p.sysAcc = acc.Subject
 			}
+		} else {
+			p.sysAcc = store.CanonicalKeyID(p.sysAcc)
 		}
 	}
 	return nil
@@ -247,7 +253,7 @@ func (p *EditOperatorParams) Validate(ctx ActionCtx) error {
 				if err != nil {
 					return err
 				}
-				if uc.Issuer == ac.Subject {
+				if (uc.Issuer == ac.Subject || uc.Issuer == ac.PrincipalID()) && !ac.SigningKeys.Contains(uc.Issuer) {
 					return fmt.Errorf("user %q in account %q needs to be issued with a signing key first", usrName, accName)
 				}
 			}
@@ -260,6 +266,9 @@ func (p *EditOperatorParams) Validate(ctx ActionCtx) error {
 	if err = p.SignerParams.Resolve(ctx); err != nil {
 		return err
 	}
+	if nkeys.Algorithm(p.claim.Subject).IsPostQuantum() && p.signerKP != nil && !store.Match(p.claim.Subject, p.signerKP) {
+		return fmt.Errorf("post-quantum operator JWT must be self-signed by the operator root key %q", p.claim.Subject)
+	}
 	return nil
 }
 
@@ -271,16 +280,48 @@ func (p *EditOperatorParams) Run(ctx ActionCtx) (store.Status, error) {
 	if err = p.GenericClaimsParams.Run(ctx, p.claim, r); err != nil {
 		return nil, err
 	}
-	keys, _ := p.signingKeys.PublicKeys()
+	keys, err := p.signingKeys.PublicKeys()
+	if err != nil {
+		return nil, err
+	}
 	if len(keys) > 0 {
 		p.claim.SigningKeys.Add(keys...)
 		for _, k := range keys {
-			r.AddOK("added signing key %q", k)
+			r.AddOK("added signing key %q", store.CanonicalKeyID(k))
 		}
 	}
-	p.claim.SigningKeys.Remove(p.rmSigningKeys...)
-	for _, k := range p.rmSigningKeys {
-		r.AddOK("removed signing key %q", k)
+	var removedOpSKIDs []string
+	for _, rm := range p.rmSigningKeys {
+		rmID := store.CanonicalKeyID(rm)
+		var toRemove []string
+		for _, existing := range p.claim.SigningKeys {
+			if existing == rm || store.CanonicalKeyID(existing) == rmID {
+				toRemove = append(toRemove, existing)
+			}
+		}
+		if len(toRemove) > 0 {
+			p.claim.SigningKeys.Remove(toRemove...)
+			removedOpSKIDs = append(removedOpSKIDs, rmID)
+			r.AddOK("removed signing key %q", rmID)
+		} else {
+			r.AddWarning("signing key %q was not found in operator signing keys", rmID)
+		}
+	}
+	if len(removedOpSKIDs) > 0 {
+		if accounts, aerr := ctx.StoreCtx().Store.ListSubContainers(store.Accounts); aerr == nil {
+			for _, rmID := range removedOpSKIDs {
+				var stranded []string
+				for _, accName := range accounts {
+					if ac, rerr := ctx.StoreCtx().Store.ReadAccountClaim(accName); rerr == nil && ac != nil && ac.Issuer == rmID {
+						stranded = append(stranded, accName)
+					}
+				}
+				if len(stranded) > 0 {
+					r.AddWarning("%d account(s) (%s) are still signed by removed operator signing key %q and must be re-signed",
+						len(stranded), strings.Join(stranded, ", "), rmID)
+				}
+			}
+		}
 	}
 
 	if p.claim.StrictSigningKeyUsage != p.reqSk {
@@ -323,6 +364,11 @@ func (p *EditOperatorParams) Run(ctx ActionCtx) (store.Status, error) {
 	p.token, err = p.claim.Encode(p.signerKP)
 	if err != nil {
 		return nil, err
+	}
+	if nkeys.Algorithm(p.claim.Subject).IsPostQuantum() {
+		if _, err := jwt.DecodeOperatorClaims(p.token); err != nil {
+			return nil, fmt.Errorf("encoded operator jwt failed standalone verification: %w", err)
+		}
 	}
 	s, err := ctx.StoreCtx().Store.StoreClaim([]byte(p.token))
 	if s != nil {
