@@ -8,10 +8,10 @@ require (
 	github.com/dustin/go-humanize v1.1.0
 	github.com/mitchellh/go-homedir v1.1.0
 	github.com/nats-io/cliprompts/v2 v2.0.0
-	github.com/nats-io/jwt/v2 v2.9.0
-	github.com/nats-io/nats-server/v2 v2.15.1-0.20261210004456-bdba2d0c21ed
+	github.com/nats-io/jwt/v2 v2.9.1
+	github.com/nats-io/nats-server/v2 v2.15.1-0.20261210164021-398dbe225305
 	github.com/nats-io/nats.go v1.56.0
-	github.com/nats-io/nkeys v0.5.0
+	github.com/nats-io/nkeys v0.5.1
 	github.com/nats-io/nuid v1.0.1
 	github.com/rhysd/go-github-selfupdate v1.2.3
 	github.com/spf13/cobra v1.10.2
