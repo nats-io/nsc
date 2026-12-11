@@ -14,8 +14,8 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/nats-io/jwt/v2"
@@ -58,14 +58,13 @@ func (p *SignerParams) SelectFromSigners(ctx ActionCtx, signers []string) error 
 	// build a list of the signing keys
 	// allow selecting a key from the ones we have
 	var notFound []string
-	var keys []string
+	var keys []nkeys.KeyPair
 	var choices []string
 
+	ks := ctx.StoreCtx().KeyStore
 	for _, s := range signers {
-		fp := ctx.StoreCtx().KeyStore.GetKeyPath(s)
-		_, err := os.Stat(fp)
-		if err == nil {
-			keys = append(keys, fp)
+		if kp, err := ks.GetKeyPair(s); kp != nil && err == nil {
+			keys = append(keys, kp)
 			choices = append(choices, s)
 		} else {
 			notFound = append(notFound, s)
@@ -73,11 +72,7 @@ func (p *SignerParams) SelectFromSigners(ctx ActionCtx, signers []string) error 
 	}
 	// if we have more than one key, we prompt
 	if len(keys) == 1 && len(notFound) == 0 {
-		var err error
-		p.signerKP, err = ctx.StoreCtx().ResolveKey(keys[0], p.kind...)
-		if err != nil {
-			return err
-		}
+		return p.setSigner(keys[0])
 	} else {
 		// maybe add an option for asking for one we don't have
 		idx := -1
@@ -112,12 +107,24 @@ func (p *SignerParams) SelectFromSigners(ctx ActionCtx, signers []string) error 
 			return err
 		} else {
 			// they picked one
-			p.signerKP, err = ctx.StoreCtx().ResolveKey(keys[choice], p.kind...)
-			return err
+			return p.setSigner(keys[choice])
 		}
 	}
+}
 
-	return nil
+// setSigner makes kp the signer if it is one of the kinds that can sign, or
+// any key when no kinds are set.
+func (p *SignerParams) setSigner(kp nkeys.KeyPair) error {
+	p.signerKP = kp
+	if len(p.kind) == 0 {
+		return nil
+	}
+	for _, kind := range p.kind {
+		if store.KeyPairTypeOk(kind, kp) {
+			return nil
+		}
+	}
+	return fmt.Errorf("unexpected resolved keytype type")
 }
 
 func (p *SignerParams) Edit(ctx ActionCtx) error {
@@ -295,48 +302,40 @@ func (p *SignerParams) ResolveWithPriority(ctx ActionCtx, preferKey string) erro
 		}
 	}
 
-	var selected string
 	for _, s := range signers {
-		fp := ctx.StoreCtx().KeyStore.GetKeyPath(s)
-		_, err = os.Stat(fp)
-		if err == nil {
-			selected = fp
-			break
+		if kp, err := ctx.StoreCtx().KeyStore.GetKeyPair(s); kp != nil && err == nil {
+			return p.setSigner(kp)
 		}
 	}
-	if selected == "" {
-		return fmt.Errorf("unable to resolve any of the following signing keys in the keystore: %s", strings.Join(signers, ", "))
-	}
-	p.signerKP, err = ctx.StoreCtx().ResolveKey(selected, p.kind...)
-	return err
+	return fmt.Errorf("unable to resolve any of the following signing keys in the keystore: %s", strings.Join(signers, ", "))
 }
 
-func (p *SignerParams) ForceManagedAccountKey(ctx ActionCtx, kp nkeys.KeyPair) {
-	p.Resolve(ctx)
+func (p *SignerParams) ForceManagedAccountKey(ctx ActionCtx, kp nkeys.KeyPair) error {
+	_ = p.Resolve(ctx)
 	if !ctx.StoreCtx().Store.IsManaged() {
-		return
+		return nil
 	}
 	if p.signerKP != nil && store.KeyPairTypeOk(nkeys.PrefixByteAccount, p.signerKP) {
 		p.signerKP = nil
 	}
 	if p.signerKP != nil {
-		return
+		return nil
 	}
-	// use the account as the signer
-	p.signerKP = kp
-	// check we have a private key available
-	pk, _ := p.signerKP.PrivateKey()
-	if pk == nil {
-		// try to load it
-		pub, _ := p.signerKP.ID()
-		kp, err := ctx.StoreCtx().KeyStore.GetKeyPair(pub)
-		if err == nil {
-			pk, _ := kp.PrivateKey()
-			if pk != nil {
-				p.signerKP = kp
-			}
-		}
+	// use the account as the signer, loading its seed if kp doesn't have it
+	if pk, _ := kp.PrivateKey(); pk != nil {
+		p.signerKP = kp
+		return nil
 	}
+	pub, _ := kp.ID()
+	skp, err := ctx.StoreCtx().KeyStore.GetKeyPair(pub)
+	if err == nil && skp == nil {
+		err = errors.New("not in the keystore")
+	}
+	if err != nil {
+		return fmt.Errorf("unable to load the seed for account %q: %w", pub, err)
+	}
+	p.signerKP = skp
+	return nil
 }
 
 // checkAccountSigner verifies that kp can sign for the account. what names the

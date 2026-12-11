@@ -189,6 +189,36 @@ func Test_ExportRemove(t *testing.T) {
 	requireEmptyDir(t, filepath.Join(ts.KeysDir, "keys", "U"))
 }
 
+func Test_ExportRemovePQ(t *testing.T) {
+	ts := NewEmptyStore(t)
+	defer ts.Done(t)
+	_, err := ExecuteCmd(createAddOperatorCmd(), "--name", "O", "--alg", "mldsa44")
+	require.NoError(t, err)
+	reloadTestStore(t, ts, "O")
+	_, err = ExecuteCmd(CreateAddAccountCmd(), "--name", "A", "--alg", "mldsa44")
+	require.NoError(t, err)
+	_, err = ExecuteCmd(CreateAddUserCmd(), "--account", "A", "--name", "U", "--alg", "mldsa44")
+	require.NoError(t, err)
+
+	opk := ts.GetOperatorPublicKey(t)
+	apk := ts.GetAccountPublicKey(t, "A")
+	upk := ts.GetUserPublicKey(t, "A", "U")
+
+	exportDir := filepath.Join(ts.Dir, "export")
+	_, err = ExecuteCmd(createExportKeysCmd(), []string{"--dir", exportDir, "--remove"}...)
+	require.NoError(t, err)
+
+	requireExportedKey(t, exportDir, opk)
+	requireExportedKey(t, exportDir, apk)
+	requireExportedKey(t, exportDir, upk)
+
+	// pq keys are a directory deeper, removing them also removes the
+	// directories they emptied
+	requireEmptyDir(t, filepath.Join(ts.KeysDir, "keys", "O"))
+	requireEmptyDir(t, filepath.Join(ts.KeysDir, "keys", "A"))
+	requireEmptyDir(t, filepath.Join(ts.KeysDir, "keys", "U"))
+}
+
 func Test_ExportNoKeyStore(t *testing.T) {
 	ts := NewEmptyStore(t)
 	defer ts.Done(t)
@@ -207,8 +237,9 @@ func Test_ExportXKeyNotReferenced(t *testing.T) {
 	exportDir := filepath.Join(ts.Dir, "export")
 
 	_, xPK, kp := CreateCurveKey(t)
-	ts.KeyStore.Store(kp)
-	_, err := ExecuteCmd(createExportKeysCmd(), []string{"--dir", exportDir, "--curve", xPK, "--not-referenced"}...)
+	_, err := ts.KeyStore.Store(kp)
+	require.NoError(t, err)
+	_, err = ExecuteCmd(createExportKeysCmd(), []string{"--dir", exportDir, "--curve", xPK, "--not-referenced"}...)
 	require.NoError(t, err)
 	requireExportedKey(t, exportDir, xPK)
 }

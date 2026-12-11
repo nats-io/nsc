@@ -239,7 +239,9 @@ func (p *AddAccountParams) Validate(ctx ActionCtx) error {
 		p.SignerParams.SetRequirePostQuantum(true)
 	}
 	// the account doesn't exist, so insure self signed works
-	p.SignerParams.ForceManagedAccountKey(ctx, p.akp)
+	if err := p.SignerParams.ForceManagedAccountKey(ctx, p.akp); err != nil {
+		return err
+	}
 	if err := p.SignerParams.Resolve(ctx); err != nil {
 		return err
 	}

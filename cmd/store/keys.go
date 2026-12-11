@@ -265,20 +265,70 @@ func (k *KeyStore) GetKeyPath(pubkey string) string {
 }
 
 func GetKeyPath(pubkey string) string {
-	if pubkey == "" {
+	return keyPathForID(CanonicalKeyID(pubkey))
+}
+
+func keyPathForID(id string) string {
+	rel := keyRelPath(id)
+	if rel == "" {
 		return ""
 	}
-	id := CanonicalKeyID(pubkey)
-	if len(id) < 3 {
+	return filepath.Join(GetKeysDir(), KeysDir, rel)
+}
+
+// keyRelPath is the path of a key under the keys directory. Every directory is
+// a run of characters from the start of the id, so the path can be read off
+// the id:
+//
+//	ed25519:      <kind>/<id[1:3]>/<id>.nk           A/CX/ACX....nk
+//	post-quantum: <kind>/PQ<alg>/<id[4:6]>/<id>.nk   A/PQ2/QH/APQ2QH....nk
+//
+// A post-quantum id starts with <kind>PQ<alg>, the same for every key of a
+// kind and algorithm, so it gets a directory of its own and the shard is the
+// two characters after it. The second character of an ed25519 key is never
+// 'P'. The id is only sliced, not decoded, so ids of algorithms this build
+// doesn't know are placed by the same rule. Anything that isn't base32 has no
+// path, so a lookup can't reach outside the keystore; the charset is checked
+// by hand because the nkeys validators also check the checksum, which would
+// reject ids of algorithms this build doesn't know.
+func keyRelPath(id string) string {
+	if len(id) < 3 || !isBase32(id) {
 		return ""
 	}
-	kind := id[0:1]
-	shard := id[1:3]
-	return filepath.Join(GetKeysDir(), KeysDir, kind, shard, fmt.Sprintf("%s%s", id, NKeyExtension))
+	if len(id) > 6 && id[1:3] == "PQ" {
+		return filepath.Join(id[0:1], id[1:4], id[4:6], id+NKeyExtension)
+	}
+	return filepath.Join(id[0:1], id[1:3], id+NKeyExtension)
+}
+
+// isBase32 reports whether s only has the characters of an encoded nkey.
+func isBase32(s string) bool {
+	for _, c := range s {
+		if (c < 'A' || c > 'Z') && (c < '2' || c > '7') {
+			return false
+		}
+	}
+	return true
 }
 
 func (k *KeyStore) GetKeyPair(pubkey string) (nkeys.KeyPair, error) {
-	return k.Read(GetKeyPath(pubkey))
+	id := CanonicalKeyID(pubkey)
+	fp := keyPathForID(id)
+	if fp == "" {
+		return nil, fmt.Errorf("invalid key %q", pubkey)
+	}
+	kp, err := k.Read(fp)
+	if err != nil || kp == nil {
+		return kp, err
+	}
+	// the file must hold the seed of the key it is named after
+	if kid, err := kp.ID(); err != nil || kid != id {
+		return nil, fmt.Errorf("key file %#q does not hold the key %q", fp, id)
+	}
+	if _, err := kp.Seed(); err != nil {
+		return nil, fmt.Errorf("key file %#q does not hold a seed", fp)
+	}
+	return kp, nil
 }
 
 func (k *KeyStore) GetPublicKey(pubkey string) (string, error) {
@@ -287,11 +337,7 @@ func (k *KeyStore) GetPublicKey(pubkey string) (string, error) {
 
 func (k *KeyStore) HasPrivateKey(pubkey string) bool {
 	kp, err := k.GetKeyPair(pubkey)
-	if kp == nil || err != nil {
-		return false
-	}
-	_, err = kp.Seed()
-	return err == nil
+	return kp != nil && err == nil
 }
 
 func (k *KeyStore) GetSeed(pubkey string) (string, error) {
@@ -324,6 +370,9 @@ func (k *KeyStore) getSeed(kp nkeys.KeyPair, err error) (string, error) {
 
 func (k *KeyStore) Remove(pubkey string) error {
 	kp := GetKeyPath(pubkey)
+	if kp == "" {
+		return nil
+	}
 	_, err := os.Stat(kp)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -334,13 +383,13 @@ func (k *KeyStore) Remove(pubkey string) error {
 	if err := os.Remove(kp); err != nil {
 		return err
 	}
-	pd := filepath.Dir(kp)
-	entries, err := os.ReadDir(pd)
-	// nothing to do from here, but attempt to cleanup
-	// empty directories - go won't delete empty dirs
-	// but we check anyway
-	if err == nil && len(entries) == 0 {
-		os.Remove(pd)
+	// remove the directories the key leaves empty, up to its kind directory;
+	// removing a directory that isn't empty fails, which ends the walk
+	root := filepath.Join(GetKeysDir(), KeysDir)
+	for pd := filepath.Dir(kp); filepath.Dir(pd) != root; pd = filepath.Dir(pd) {
+		if os.Remove(pd) != nil {
+			break
+		}
 	}
 	return nil
 }
@@ -614,10 +663,11 @@ func migrateKey(src string, to string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("error processing %#q: %v", src, err)
 		}
-		kind := id[0:1]
-		shard := id[1:3]
-
-		fp := filepath.Join(to, "keys", kind, shard, fmt.Sprintf("%s%s", id, NKeyExtension))
+		rel := keyRelPath(id)
+		if rel == "" {
+			return "", fmt.Errorf("error processing %#q: invalid key id", src)
+		}
+		fp := filepath.Join(to, "keys", rel)
 		if err := MaybeMakeDir(filepath.Dir(fp)); err != nil {
 			return "", err
 		}
