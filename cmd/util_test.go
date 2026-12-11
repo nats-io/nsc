@@ -432,6 +432,15 @@ func StoreKey(t *testing.T, kp nkeys.KeyPair, dir string) string {
 	return fp
 }
 
+// writeOtherSeed puts the seed of a new account key in the key file of pub,
+// so the file no longer holds the key it is named after
+func (ts *TestStore) writeOtherSeed(t *testing.T, pub string) {
+	seed, _, _ := CreateAccountKey(t)
+	fp := ts.KeyStore.GetKeyPath(pub)
+	require.NoError(t, os.MkdirAll(filepath.Dir(fp), 0o700))
+	require.NoError(t, os.WriteFile(fp, seed, 0o600))
+}
+
 func CreateAccountKey(t *testing.T) (seed []byte, pub string, kp nkeys.KeyPair) {
 	return CreateNkey(t, nkeys.PrefixByteAccount)
 }
