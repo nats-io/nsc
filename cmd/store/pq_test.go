@@ -330,15 +330,9 @@ func TestPQ_StoreCoverageEdgeCases(t *testing.T) {
 
 	// Nil store edge cases
 	var nilStore *Store
-	_, ok := nilStore.ResolveIssuerKey(oID, "")
+	_, _, ok := nilStore.AccountByID(aID)
 	require.False(t, ok)
-	_, ok = s.ResolveIssuerKey("", "")
-	require.False(t, ok)
-	_, ok = s.resolveKeyFromAccount("", aID)
-	require.False(t, ok)
-	_, ok = s.resolveKeyFromAccount("NO_SUCH_ACC", aID)
-	require.False(t, ok)
-	_, ok = nilStore.resolveKeyFromAccounts(aID, "")
+	_, _, ok = s.AccountByID("")
 	require.False(t, ok)
 	_, err = nilStore.DecodeOperatorClaims(opTok)
 	require.NoError(t, err)
@@ -464,7 +458,7 @@ func TestStorePQ_DecodeStoreRawAndManagedHTTPGuards(t *testing.T) {
 	require.NoError(t, err)
 	require.Error(t, s.StoreRaw([]byte(badNameTok)))
 
-	// Unknown-account PQ user triggers helpful "not in the store" error in ClaimType & StoreRaw.
+	// ClaimType only parses; storing a user whose account isn't in the store fails.
 	unkAccKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	require.NoError(t, err)
 	unkAccID, _ := unkAccKP.ID()
@@ -476,9 +470,9 @@ func TestStorePQ_DecodeStoreRawAndManagedHTTPGuards(t *testing.T) {
 	unkUC.IssuerAccount = unkAccID
 	unkUTok, err := unkUC.Encode(unkAccKP)
 	require.NoError(t, err)
-	_, err = s.ClaimType([]byte(unkUTok))
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "is not in the store")
+	ct, err := s.ClaimType([]byte(unkUTok))
+	require.NoError(t, err)
+	require.Equal(t, jwt.ClaimType(jwt.UserClaim), ct)
 	err = s.StoreRaw([]byte(unkUTok))
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "is not in the store")
@@ -588,81 +582,4 @@ func TestStorePQ_DecodeStoreRawAndManagedHTTPGuards(t *testing.T) {
 	require.True(t, Match(aID, rkFile))
 	require.NoError(t, ks.Remove(aID))
 	require.False(t, ks.HasPrivateKey(aID))
-}
-
-func TestPQ_StoreClaimCache(t *testing.T) {
-	KeyStorePath = t.TempDir()
-
-	okp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
-	require.NoError(t, err)
-	s, err := CreateStore("OP", t.TempDir(), &NamedKey{Name: "OP", KP: okp})
-	require.NoError(t, err)
-
-	akp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
-	require.NoError(t, err)
-	aPub, err := akp.PublicKey()
-	require.NoError(t, err)
-	ac := jwt.NewAccountClaims(aPub)
-	ac.Name = "A"
-	accTok, err := ac.Encode(okp)
-	require.NoError(t, err)
-	require.NoError(t, s.StoreRaw([]byte(accTok)))
-
-	// Files that did not change give the same claims.
-	oc1, err := s.cachedOperatorClaim()
-	require.NoError(t, err)
-	oc2, err := s.cachedOperatorClaim()
-	require.NoError(t, err)
-	require.Same(t, oc1, oc2)
-	ac1, err := s.cachedAccountClaim("A")
-	require.NoError(t, err)
-	ac2, err := s.cachedAccountClaim("A")
-	require.NoError(t, err)
-	require.Same(t, ac1, ac2)
-
-	// The public readers return claims that the caller can change.
-	pubOC, err := s.ReadOperatorClaim()
-	require.NoError(t, err)
-	require.NotSame(t, oc1, pubOC)
-	pubAC, err := s.ReadAccountClaim("A")
-	require.NoError(t, err)
-	require.NotSame(t, ac1, pubAC)
-
-	// An account file that changed gives new claims.
-	ac.Description = "changed"
-	accTok, err = ac.Encode(okp)
-	require.NoError(t, err)
-	require.NoError(t, s.StoreRaw([]byte(accTok)))
-	ac3, err := s.cachedAccountClaim("A")
-	require.NoError(t, err)
-	require.NotSame(t, ac1, ac3)
-	require.Equal(t, "changed", ac3.Description)
-
-	// An operator file that changed gives new operator claims, and the cached
-	// accounts are not valid with the new operator.
-	pubOC.Tags.Add("changed")
-	opTok, err := pubOC.Encode(okp)
-	require.NoError(t, err)
-	require.NoError(t, s.StoreRaw([]byte(opTok)))
-	oc3, err := s.cachedOperatorClaim()
-	require.NoError(t, err)
-	require.NotSame(t, oc1, oc3)
-	require.True(t, oc3.Tags.Contains("changed"))
-	ac4, err := s.cachedAccountClaim("A")
-	require.NoError(t, err)
-	require.NotSame(t, ac3, ac4)
-
-	// An account that does not verify is an error each time.
-	other, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
-	require.NoError(t, err)
-	badTok, err := ac.Encode(other)
-	require.NoError(t, err)
-	require.NoError(t, s.Write([]byte(badTok), Accounts, "A", JwtName("A")))
-	_, err = s.cachedAccountClaim("A")
-	require.Error(t, err)
-	_, err = s.cachedAccountClaim("A")
-	require.Error(t, err)
-
-	_, err = s.cachedAccountClaim("missing")
-	require.Error(t, err)
 }

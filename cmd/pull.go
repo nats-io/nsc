@@ -40,6 +40,7 @@ func createPullCmd() *cobra.Command {
 
 	cmd.Flags().BoolVarP(&params.All, "all", "A", false, "operator and all accounts under the operator")
 	cmd.Flags().BoolVarP(&params.Overwrite, "overwrite-newer", "F", false, "overwrite local JWTs that are newer than remote")
+	cmd.Flags().BoolVarP(&params.Force, "force", "", false, "store an account JWT whose signature can't be verified because its issuer key is not in the local operator JWT")
 	cmd.Flags().StringVarP(&params.sysAcc, "system-account", "", "", "System account for use with nats-resolver enabled nats-server. (Default is system account specified by operator)")
 	cmd.Flags().StringVarP(&params.sysAccUser, "system-user", "", "", "System account user for use with nats-resolver enabled nats-server. (Default to temporarily generated user)")
 
@@ -58,6 +59,7 @@ type PullParams struct {
 	All        bool
 	Jobs       PullJobs
 	Overwrite  bool
+	Force      bool
 	sysAccUser string // when present use
 	sysAcc     string
 }
@@ -80,10 +82,11 @@ func (j *PullJob) Token(s *store.Store) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	token = strings.TrimSpace(token)
 	j.PullStatus.Data = []byte(token)
-	c, err := s.DecodeClaim(token, "")
-	if err != nil {
-		return "", err
+	c, ok := store.UnverifiedClaims[jwt.Claims](token)
+	if !ok {
+		return "", errors.New("unable to parse the token")
 	}
 	switch c.(type) {
 	case *jwt.AccountClaims, *jwt.OperatorClaims:
@@ -213,10 +216,32 @@ func (p *PullParams) setupJobs(ctx ActionCtx) error {
 
 func (p *PullParams) maybeStoreJWT(ctx ActionCtx, sub *store.Report, token string, expected jwt.Claims, packSubject string) {
 	s := ctx.StoreCtx().Store
-	remoteClaim, err := s.DecodeClaim(token, "")
+	unverified := false
+	ut, err := jwt.ParseUnverified(strings.TrimSpace(token))
 	if err != nil {
 		sub.AddError("error decoding remote token: %v %s", err, token)
 		return
+	}
+	remoteClaim, err := store.VerifyToken(ut, s.IssuerResolver(ut, ""))
+	switch {
+	case err == nil:
+	case !errors.Is(err, jwt.ErrIssuerKeyRequired):
+		sub.AddError("error decoding remote token: %v %s", err, token)
+		return
+	case ut.Type() != jwt.AccountClaim:
+		// an operator signs itself, an issuer that isn't one of its own keys
+		// is never right
+		sub.AddError("%s %q: signature not verified - issuer %q is not a key of the operator",
+			ut.Type(), ut.UnverifiedClaims().Claims().Name, ut.Issuer())
+		return
+	case !p.Force:
+		// a key that the local operator JWT doesn't have, as when the operator
+		// added a signing key: the JWT may be fine, the local operator is behind
+		sub.AddError("%s %q: signature not verified - issuer %q is not a key of the local operator; update the operator JWT and pull again, or use --force to store it unverified",
+			ut.Type(), ut.UnverifiedClaims().Claims().Name, ut.Issuer())
+		return
+	default:
+		remoteClaim, unverified = ut.UnverifiedClaims(), true
 	}
 	op, oerr := s.ReadOperatorClaim()
 	if oerr != nil {
@@ -239,6 +264,9 @@ func (p *PullParams) maybeStoreJWT(ctx ActionCtx, sub *store.Report, token strin
 			sub.AddError("pulled operator subject %q does not match local operator %q", rc.Subject, op.Subject)
 			return
 		}
+		if msg := operatorSignerWarning(rc); msg != "" {
+			sub.AddWarning("%s", msg)
+		}
 	case *jwt.AccountClaims:
 		if expected != nil {
 			expAC, ok := expected.(*jwt.AccountClaims)
@@ -255,7 +283,7 @@ func (p *PullParams) maybeStoreJWT(ctx ActionCtx, sub *store.Report, token strin
 			sub.AddError("pulled pack account subject %q does not match key %q", rc.Subject, packSubject)
 			return
 		}
-		if !op.DidSign(rc) {
+		if !unverified && !op.DidSign(rc) {
 			sub.AddError("pulled account %q is not signed by local operator %q", rc.Name, op.Name)
 			return
 		}
@@ -281,6 +309,9 @@ func (p *PullParams) maybeStoreJWT(ctx ActionCtx, sub *store.Report, token strin
 		return
 	}
 	sub.AddOK("stored %s %q", remoteClaim.ClaimType(), cd.Name)
+	if unverified {
+		sub.AddWarning("%s %q was stored without verifying its signature - update the operator JWT, then run nsc validate", remoteClaim.ClaimType(), cd.Name)
+	}
 	if sub.OK() {
 		sub.Label = fmt.Sprintf("pulled %q from the account server", cd.Name)
 	}
