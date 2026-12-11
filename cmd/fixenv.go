@@ -50,6 +50,7 @@ type FixCmd struct {
 type OT struct {
 	OC         jwt.OperatorClaims
 	Jwts       map[string]string
+	Paths      map[string]string
 	Accounts   map[string]*jwt.AccountClaims
 	ActToUsers map[string]jwt.StringList
 }
@@ -57,6 +58,7 @@ type OT struct {
 func NewOT() *OT {
 	var ot OT
 	ot.Jwts = make(map[string]string)
+	ot.Paths = make(map[string]string)
 	ot.Accounts = make(map[string]*jwt.AccountClaims)
 	ot.ActToUsers = make(map[string]jwt.StringList)
 	return &ot
@@ -246,7 +248,7 @@ func (p *FixCmd) Regenerate(rr *store.Report) error {
 		}
 
 		if err := s.StoreRaw([]byte(ot.Jwts[ot.OC.Subject])); err != nil {
-			or.AddError("error storing: %v", err)
+			or.AddError("error storing %#q: %v", ot.Paths[ot.OC.Subject], err)
 			continue
 		}
 		p.operators++
@@ -271,7 +273,7 @@ func (p *FixCmd) Regenerate(rr *store.Report) error {
 
 			atok := ot.Jwts[ak]
 			if err := s.StoreRaw([]byte(atok)); err != nil {
-				ar.AddError("error storing: %v", err)
+				ar.AddError("error storing %#q: %v", ot.Paths[ak], err)
 				continue
 			}
 			ar.AddOK("stored account")
@@ -322,20 +324,29 @@ func (p *FixCmd) Regenerate(rr *store.Report) error {
 				}
 			}
 
+			// user name to the file it was stored from
+			stored := map[string]string{}
 			for _, uk := range ot.ActToUsers[ac.Subject] {
 				utok := ot.Jwts[uk]
 				uc, uerr := p.decodeUserJwtToken(utok)
 				if uerr != nil || uc == nil {
-					ar.AddError("error decoding user %s: %v", uk, uerr)
+					ar.AddError("error decoding user %s %#q: %v", uk, ot.Paths[uk], uerr)
+					continue
+				}
+				// two users with the same name: neither replaces the other,
+				// the user decides which to keep
+				if from, ok := stored[uc.Name]; ok {
+					ar.AddWarning("duplicate user %q in account %q ignored: %#q, kept %#q", uc.Name, ac.Name, ot.Paths[uk], from)
 					continue
 				}
 
 				ur := store.NewReport(store.OK, "user %s [%s]", uc.Name, uk)
 				ar.Add(ur)
 				if err := s.StoreRaw([]byte(utok)); err != nil {
-					ur.AddError("error storing user: %v", err)
+					ur.AddError("error storing user %#q: %v", ot.Paths[uk], err)
 					continue
 				}
+				stored[uc.Name] = ot.Paths[uk]
 				p.users++
 
 				ukp := p.kp(uk)
@@ -491,11 +502,13 @@ func (p *FixCmd) LoadOperators(ctx ActionCtx) (*store.Report, error) {
 						p.Operators[oc.Subject] = ot
 						ot.OC = *oc
 						ot.Jwts[oc.Subject] = tok
+						ot.Paths[oc.Subject] = src
 						p.KeyToPrincipalKey[ot.OC.Subject] = ot.OC.Subject
 						or.AddOK("loaded from %s", src)
 					} else if oc.IssuedAt > ot.OC.IssuedAt {
 						ot.OC = *oc
 						ot.Jwts[oc.Subject] = tok
+						ot.Paths[oc.Subject] = src
 						or.AddOK("updated from %s", src)
 					} else {
 						or.AddOK("ignoring older config %s", src)
@@ -552,11 +565,13 @@ func (p *FixCmd) LoadAccounts(ctx ActionCtx) (*store.Report, error) {
 					if oac == nil {
 						ot.Accounts[ac.Subject] = ac
 						ot.Jwts[ac.Subject] = tok
+						ot.Paths[ac.Subject] = src
 						p.KeyToPrincipalKey[ac.Subject] = ac.Subject
 						ar.AddOK("loaded from %s", src)
 					} else if ac.IssuedAt > oac.IssuedAt {
 						ot.Accounts[ac.Subject] = ac
 						ot.Jwts[ac.Subject] = tok
+						ot.Paths[ac.Subject] = src
 						ar.AddOK("updated from %s", src)
 					} else {
 						ar.AddOK("ignoring older config %s", src)
@@ -646,10 +661,12 @@ func (p *FixCmd) loadUser(uc *jwt.UserClaims, tok string, src string) *store.Rep
 				}
 				if ouc == nil {
 					ot.Jwts[uc.Subject] = tok
+					ot.Paths[uc.Subject] = src
 					p.KeyToPrincipalKey[uc.Subject] = uc.Subject
 					r.AddOK("loaded from %s", src)
 				} else if uc.IssuedAt > ouc.IssuedAt {
 					ot.Jwts[uc.Subject] = tok
+					ot.Paths[uc.Subject] = src
 					r.AddOK("updated from %s", src)
 				} else {
 					r.AddOK("ignoring older config %s", src)

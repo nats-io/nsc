@@ -654,9 +654,9 @@ func (p *PushCmdParams) pushAccount(n string, ctx ActionCtx) (store.Status, erro
 	if err != nil {
 		return nil, err
 	}
-	c, err := ctx.StoreCtx().Store.DecodeAccountClaims(string(raw))
+	c, _, err := store.ParseAs[*jwt.AccountClaims](string(raw), "account")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("account %q: %v", n, err)
 	}
 	u, err := AccountJwtURLFromString(p.ASU, c.Subject)
 	if err != nil {

@@ -17,7 +17,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
 	"github.com/nats-io/nsc/v2/cmd/store"
 
@@ -101,14 +100,6 @@ func (p *AccountContextParams) resolveAccountByKey(ctx ActionCtx, key string) (s
 
 func (p *AccountContextParams) setAccount(ctx ActionCtx, name string) error {
 	ac, err := ctx.StoreCtx().Store.ReadAccountClaim(name)
-	if err != nil && errors.Is(err, jwt.ErrIssuerKeyRequired) {
-		if raw, rerr := ctx.StoreCtx().Store.ReadRawAccountClaim(name); rerr == nil {
-			if uac, ok := store.UnverifiedClaims[*jwt.AccountClaims](string(raw)); ok {
-				ac = uac
-				err = nil
-			}
-		}
-	}
 	if err != nil && !store.IsNotExist(err) {
 		return err
 	}
