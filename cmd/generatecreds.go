@@ -55,10 +55,9 @@ func init() {
 
 type GenerateCredsParams struct {
 	AccountContextParams
-	user      string
-	out       string
-	entityKP  nkeys.KeyPair
-	entityJwt []byte
+	user     string
+	out      string
+	entityKP nkeys.KeyPair
 }
 
 func (p *GenerateCredsParams) SetDefaults(ctx ActionCtx) error {
@@ -115,12 +114,7 @@ func (p *GenerateCredsParams) Validate(ctx ActionCtx) error {
 		return fmt.Errorf("user %q not found in %q", p.user, p.AccountContextParams.Name)
 	}
 
-	p.entityJwt, err = ctx.StoreCtx().Store.Read(store.Accounts, p.AccountContextParams.Name, store.Users, store.JwtName(p.user))
-	if err != nil {
-		return err
-	}
-
-	uc, err := ctx.StoreCtx().Store.DecodeUserClaims(string(p.entityJwt), p.AccountContextParams.Name)
+	uc, err := ctx.StoreCtx().Store.ReadUserClaim(p.AccountContextParams.Name, p.user)
 	if err != nil {
 		return fmt.Errorf("error decoding user %q in %q jwt: %v", p.AccountContextParams.Name, p.user, err)
 	}

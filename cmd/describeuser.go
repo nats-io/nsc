@@ -14,6 +14,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/nats-io/nkeys"
@@ -134,13 +135,9 @@ func (p *DescribeUserParams) Run(ctx ActionCtx) (store.Status, error) {
 		return p.Describe(ctx)
 	}
 
-	d, err := p.Raw(false)
-	if err != nil {
-		return nil, err
-	}
-	uc, err := ctx.StoreCtx().Store.DecodeUserClaims(string(d), p.AccountContextParams.Name)
-	if err != nil {
-		return nil, err
+	uc, ok := p.claims.(*jwt.UserClaims)
+	if !ok {
+		return nil, errors.New("not a user jwt")
 	}
 	ac, err := ctx.StoreCtx().Store.ReadAccountClaim(p.AccountContextParams.Name)
 	if err != nil {

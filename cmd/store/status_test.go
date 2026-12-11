@@ -339,6 +339,13 @@ func Test_MultiJob_Summary_OKAndWarn(t *testing.T) {
 	require.Contains(t, msg, "warnings")
 }
 
+func Test_MultiJob_Summary_AllWarn(t *testing.T) {
+	mj := MultiJob{WarningStatus("a"), WarningStatus("b")}
+	msg, err := mj.Summary()
+	require.NoError(t, err)
+	require.Equal(t, "2 jobs succeeded - there were 0 errors and 2 warnings", msg)
+}
+
 func Test_PushReport_Codes(t *testing.T) {
 	cases := []struct {
 		code int
