@@ -239,6 +239,44 @@ func LoadOrInit(configDir string, dataDir string, keystoreDir string) (*ToolConf
 	return &config, nil
 }
 
+// dirsOverlapWarning warns when the store directory and the keystore are the
+// same directory or nested in one another. That works - an operator that would
+// land on the keystore is refused when it is created - but it is fragile, so
+// the warning says how to separate them: when the two can be moved into the
+// -H layout of the outer directory, it prints the moves.
+func dirsOverlapWarning(storeRoot string, keysDir string) string {
+	if storeRoot == "" || keysDir == "" {
+		return ""
+	}
+	s, err := Expand(storeRoot)
+	if err != nil {
+		return ""
+	}
+	k, err := Expand(keysDir)
+	if err != nil {
+		return ""
+	}
+	if !store.Within(s, k) && !store.Within(k, s) {
+		return ""
+	}
+	msg := fmt.Sprintf("warning: the store directory %#q and the keystore %#q overlap.\n"+
+		"They work together, but operators named \"keys\" or \"creds\" can't be added.",
+		AbbrevHomePaths(s), AbbrevHomePaths(k))
+	root := s
+	if store.Within(s, k) {
+		root = k
+	}
+	stores, keys := filepath.Join(root, home.StoresSubDirName), filepath.Join(root, home.KeysSubDirName)
+	// the moves only lead to the -H layout when each one is the outer
+	// directory itself or already where -H expects it
+	if (s == root || s == stores) && (k == root || k == keys) {
+		if moves, err := flatAllDirsMoves(root, stores, keys); err == nil && len(moves) > 0 {
+			return fmt.Sprintf("%s To separate them:\n  %s\nthen use -H %s", msg, strings.Join(moves, "\n  "), shellQuote(root))
+		}
+	}
+	return msg + " Use separate directories (see --data-dir and --keystore-dir)."
+}
+
 func SetVersion(version string) {
 	// sem version gets very angry if there's a v in the release
 	if strings.HasPrefix(version, "v") || strings.HasPrefix(version, "V") {

@@ -25,6 +25,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 	"github.com/nats-io/nsc/v2/cmd/store"
+	"github.com/nats-io/nsc/v2/home"
 	"github.com/spf13/cobra"
 )
 
@@ -157,9 +158,10 @@ var rootCmd = &cobra.Command{
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 		var err error
 		if AllDirFlag != "" {
-			ConfigDirFlag = AllDirFlag
-			DataDirFlag = AllDirFlag
-			KeysDirFlag = AllDirFlag
+			if ConfigDirFlag, DataDirFlag, KeysDirFlag, err = allDirs(AllDirFlag); err != nil {
+				cmd.SilenceUsage = true
+				return err
+			}
 		}
 
 		// if the flag is set we use it, if not check the old env
@@ -191,6 +193,9 @@ var rootCmd = &cobra.Command{
 
 		if _, err = LoadOrInit(ConfigDirFlag, DataDirFlag, KeysDirFlag); err != nil {
 			return err
+		}
+		if w := dirsOverlapWarning(GetConfig().StoreRoot, store.GetKeysDir()); w != "" {
+			cmd.PrintErrln(w)
 		}
 		// check that the store is compatible
 		if err := precheckDataStore(cmd); err != nil {
@@ -263,6 +268,94 @@ func HoistRootFlags(cmd *cobra.Command) *cobra.Command {
 	cmd.PersistentFlags().StringVarP(&ConfigDirFlag, "config-dir", "", "", "nsc config directory")
 	cmd.PersistentFlags().StringVarP(&DataDirFlag, "data-dir", "", "", "nsc data store directory")
 	cmd.PersistentFlags().StringVarP(&KeysDirFlag, "keystore-dir", "", "", "nsc keystore directory")
-	cmd.PersistentFlags().StringVarP(&AllDirFlag, "all-dirs", "H", "", "sets --config-dir, --data-dir, and --keystore-dir to the same value")
+	cmd.PersistentFlags().StringVarP(&AllDirFlag, "all-dirs", "H", "", "home directory: sets --config-dir to <dir>, --data-dir to <dir>/stores\nand --keystore-dir to <dir>/keys")
 	return cmd
+}
+
+// allDirs maps -H <dir> to the same layout nsc uses by default:
+// <dir>/nsc.json, <dir>/stores/<operator> and the keystore in <dir>/keys.
+// A directory written by an older nsc, which put all three in <dir> itself,
+// is refused with the moves that convert it.
+func allDirs(dir string) (string, string, string, error) {
+	d, err := Expand(dir)
+	if err != nil {
+		return "", "", "", err
+	}
+	stores := filepath.Join(d, home.StoresSubDirName)
+	keys := filepath.Join(d, home.KeysSubDirName)
+	moves, err := flatAllDirsMoves(d, stores, keys)
+	if err != nil {
+		return "", "", "", fmt.Errorf("%#q uses the old -H layout: %w", d, err)
+	}
+	if len(moves) > 0 {
+		return "", "", "", fmt.Errorf("%#q uses the old -H layout, with the stores and keystore directly in it.\n"+
+			"-H now expects %#q, %#q and %#q. To convert it:\n  %s",
+			d, filepath.Join(d, "nsc.json"), stores, keys, strings.Join(moves, "\n  "))
+	}
+	return d, stores, keys, nil
+}
+
+// flatAllDirsMoves returns the shell commands that convert a directory in the
+// old flat -H layout, or nothing when the directory isn't in that layout. An
+// operator named "keys" or "creds" shares its directory with the keystore and
+// can't be moved as a whole, so that returns an error saying what to do.
+func flatAllDirsMoves(d, stores, keys string) ([]string, error) {
+	exists := func(p string) bool { _, err := os.Stat(p); return err == nil }
+	q := shellQuote
+	ops := (&ContextConfig{StoreRoot: d}).ListOperators()
+	// the flat keystore put creds/ and keys/<kind> next to the stores; the
+	// new one nests them in keys/, so keys/ holds keys/ and creds/ instead
+	const gitignore = ".gitignore"
+	flatKeys := exists(filepath.Join(d, store.CredsDir))
+	if entries, err := os.ReadDir(filepath.Join(d, store.KeysDir)); err == nil {
+		for _, e := range entries {
+			if n := e.Name(); e.IsDir() && len(n) == 1 && n[0] >= 'A' && n[0] <= 'Z' {
+				flatKeys = true
+				break
+			}
+		}
+	}
+	tmp := filepath.Join(d, "keystore.tmp")
+	// a move onto something that exists would nest inside it, so refuse
+	// before suggesting any
+	var conflicts []string
+	for _, o := range ops {
+		if t := filepath.Join(d, o); t == stores || t == tmp {
+			conflicts = append(conflicts, fmt.Sprintf("the operator %#q has the name of a directory the conversion needs", t))
+		} else if t := filepath.Join(stores, o); exists(t) {
+			conflicts = append(conflicts, fmt.Sprintf("%#q already exists", t))
+		}
+	}
+	if flatKeys && exists(tmp) {
+		conflicts = append(conflicts, fmt.Sprintf("%#q already exists", tmp))
+	}
+	if len(conflicts) > 0 {
+		return nil, fmt.Errorf("it can't be converted with moves - %s; rename or move them, then run again", strings.Join(conflicts, ", "))
+	}
+	var mv []string
+	if len(ops) > 0 {
+		mv = append(mv, "mkdir -p "+q(stores))
+		for _, o := range ops {
+			if flatKeys && (o == store.KeysDir || o == store.CredsDir) {
+				return nil, fmt.Errorf("the operator %q shares %#q with the keystore - move its %s, %s and %s into %#q, then run again",
+					o, filepath.Join(d, o), store.NSCFile, store.JwtName(o), store.Accounts, filepath.Join(stores, o))
+			}
+			mv = append(mv, "mv "+q(filepath.Join(d, o))+" "+q(filepath.Join(stores, o)))
+		}
+	}
+	if flatKeys {
+		mv = append(mv, "mkdir -p "+q(tmp))
+		for _, n := range []string{store.KeysDir, store.CredsDir, gitignore} {
+			if exists(filepath.Join(d, n)) {
+				mv = append(mv, "mv "+q(filepath.Join(d, n))+" "+q(filepath.Join(tmp, n)))
+			}
+		}
+		mv = append(mv, "mv "+q(tmp)+" "+q(keys))
+	}
+	return mv, nil
+}
+
+// shellQuote quotes a path for a posix shell
+func shellQuote(p string) string {
+	return "'" + strings.ReplaceAll(p, "'", `'\''`) + "'"
 }

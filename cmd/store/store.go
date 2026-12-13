@@ -125,10 +125,11 @@ func SafeName(n string) string {
 
 // CreateStore creates a new Store in the specified directory.
 // CreateStore will create the necessary directories and store the public key.
-func CreateStore(env string, operatorsDir string, operator *NamedKey) (*Store, error) {
-	var err error
-
+func CreateStore(env string, operatorsDir string, operator *NamedKey) (_ *Store, err error) {
 	root := filepath.Join(operatorsDir, operator.Name)
+	if err := CheckOperatorDir(root); err != nil {
+		return nil, err
+	}
 	s := &Store{
 		Dir: root,
 		Info: Info{
@@ -138,7 +139,9 @@ func CreateStore(env string, operatorsDir string, operator *NamedKey) (*Store, e
 		},
 	}
 
-	if _, err := os.Stat(root); os.IsNotExist(err) {
+	_, serr := os.Stat(root)
+	created := os.IsNotExist(serr)
+	if created {
 		if err := os.MkdirAll(root, 0700); err != nil {
 			return nil, err
 		}
@@ -152,6 +155,13 @@ func CreateStore(env string, operatorsDir string, operator *NamedKey) (*Store, e
 	if len(dirEntries) != 0 {
 		return nil, fmt.Errorf("operator %q already exists in %#q", operator.Name, operatorsDir)
 	}
+	// on failure remove what was written here, so a retry finds the
+	// directory empty again
+	defer func() {
+		if err != nil {
+			removeCreated(root, created, operator.Name)
+		}
+	}()
 
 	if operator.KP != nil {
 		token, err := s.createOperatorToken(operator)
@@ -1186,4 +1196,44 @@ func (ctx *Context) GetOperatorKeys() ([]string, error) {
 		keys = append(keys, CanonicalKeyID(k))
 	}
 	return keys, nil
+}
+
+// Within reports whether dir is parent or inside it. Both must be absolute.
+func Within(dir string, parent string) bool {
+	rel, err := filepath.Rel(parent, dir)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// removeCreated removes the files CreateStore writes, by name, and the
+// operator directory if CreateStore made it. Removals don't recurse, so a
+// file anyone else put there is never deleted - it just stays behind.
+func removeCreated(root string, created bool, name string) {
+	for _, n := range []string{JwtName(name), NSCFile} {
+		_ = os.Remove(filepath.Join(root, n))
+	}
+	for _, d := range standardDirs {
+		_ = os.Remove(filepath.Join(root, d))
+	}
+	if created {
+		_ = os.Remove(root)
+	}
+}
+
+// CheckOperatorDir refuses an operator directory that would land on the
+// keystore: inside its keys/ or creds/ directory, or a directory holding the
+// keystore. That can only happen when the store directory and the
+// keystore overlap.
+func CheckOperatorDir(dir string) error {
+	d, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	k, err := filepath.Abs(GetKeysDir())
+	if err != nil {
+		return err
+	}
+	if Within(d, filepath.Join(k, KeysDir)) || Within(d, filepath.Join(k, CredsDir)) || Within(k, d) {
+		return fmt.Errorf("operator directory %#q would collide with the keystore %#q - use separate directories for the store and the keystore", dir, k)
+	}
+	return nil
 }

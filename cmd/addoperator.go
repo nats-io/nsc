@@ -267,11 +267,9 @@ func (p *AddOperatorParams) Validate(ctx ActionCtx) error {
 	}
 
 	if p.generate {
+		// stored by Run, so a refused operator leaves no key behind
 		p.signerKP, err = nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, alg)
 		if err != nil {
-			return err
-		}
-		if p.keyPath, err = ctx.StoreCtx().KeyStore.Store(p.signerKP); err != nil {
 			return err
 		}
 	} else {
@@ -303,7 +301,25 @@ func (p *AddOperatorParams) Run(ctx ActionCtx) (store.Status, error) {
 	operator := &store.NamedKey{Name: p.name, KP: p.signerKP}
 	s, err := GetConfig().LoadStore(p.name)
 	if s == nil {
-		s, err = store.CreateStore(p.name, GetConfig().StoreRoot, operator)
+		// the key is stored first, and removed again if the operator can't be
+		// created, so a failure leaves neither an operator without its key nor
+		// a key without its operator
+		ks := store.NewKeyStore(p.name)
+		generated := p.generate && p.token == ""
+		if generated {
+			if p.keyPath, err = ks.Store(p.signerKP); err != nil {
+				return r, err
+			}
+		}
+		if s, err = store.CreateStore(p.name, GetConfig().StoreRoot, operator); err != nil && generated {
+			pk, perr := p.signerKP.PublicKey()
+			if perr == nil {
+				perr = ks.Remove(pk)
+			}
+			if perr != nil {
+				err = fmt.Errorf("%w - the generated key %s couldn't be removed from the keystore: %v", err, pk, perr)
+			}
+		}
 	} else if !p.force {
 		err = fmt.Errorf("operator named %s exists already", p.name)
 		r.AddError("%v please inspect and use --force to overwrite", err)
@@ -320,12 +336,6 @@ func (p *AddOperatorParams) Run(ctx ActionCtx) (store.Status, error) {
 		ctx, err := s.GetContext()
 		if err != nil {
 			return nil, err
-		}
-		if p.generate {
-			p.keyPath, err = ctx.KeyStore.Store(p.signerKP)
-			if err != nil {
-				return nil, err
-			}
 		}
 		oc, err := ctx.Store.ReadOperatorClaim()
 		if err != nil {
