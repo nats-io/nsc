@@ -312,13 +312,16 @@ func (k *Key) Resolve(ks store.KeyStore) {
 	if alg := nkeys.Algorithm(k.Pub); alg != nkeys.AlgUnknown {
 		k.Alg = alg.String()
 	}
-	kp, _ := ks.GetKeyPair(k.Pub)
-	if kp != nil {
-		k.KeyPath = ks.GetKeyPath(k.Pub)
-		k.Invalid = !store.Match(k.Pub, kp)
-		if k.Alg == "" {
-			k.Alg = kp.Algorithm().String()
-		}
+	// no key and no error is a missing file; an error is a key file that
+	// doesn't hold the seed of its key, which is reported as bad
+	kp, err := ks.GetKeyPair(k.Pub)
+	if kp == nil && err == nil {
+		return
+	}
+	k.KeyPath = ks.GetKeyPath(k.Pub)
+	k.Invalid = err != nil
+	if kp != nil && k.Alg == "" {
+		k.Alg = kp.Algorithm().String()
 	}
 }
 

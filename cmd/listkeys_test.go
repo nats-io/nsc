@@ -447,3 +447,34 @@ func TestListKeysJsonWithSeeds(t *testing.T) {
 	require.Equal(t, "user", keys[2].ExpectedKind)
 	require.Equal(t, upkSeed, keys[2].Seed)
 }
+
+func Test_ListKeysBadKeyFile(t *testing.T) {
+	ts := NewTestStore(t, "O")
+	defer ts.Done(t)
+	ts.AddAccount(t, "A")
+
+	// the account's key file holds another key's seed
+	apk := ts.GetAccountPublicKey(t, "A")
+	ts.writeOtherSeed(t, apk)
+
+	out, err := ExecuteCmd(createListKeysCmd())
+	require.NoError(t, err)
+	require.Contains(t, StripTableDecorations(out.Out), fmt.Sprintf("%s %s BAD", "A", apk))
+}
+
+func Test_SignerSkipsBadKeyFile(t *testing.T) {
+	ts := NewTestStore(t, "O")
+	defer ts.Done(t)
+	ts.AddAccount(t, "A")
+
+	// the account's key file holds another key's seed, it can't sign
+	apk := ts.GetAccountPublicKey(t, "A")
+	ts.writeOtherSeed(t, apk)
+
+	// the bad file is not offered as a signer, rather than being used and
+	// rejected for not matching
+	_, err := ExecuteCmd(CreateAddUserCmd(), "--account", "A", "--name", "U")
+	require.ErrorContains(t, err, "unable to resolve any of the following signing keys")
+	require.ErrorContains(t, err, apk)
+	require.False(t, ts.Store.Has(store.Accounts, "A", store.Users, store.JwtName("U")))
+}

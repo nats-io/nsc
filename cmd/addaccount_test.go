@@ -242,6 +242,30 @@ func Test_AddManagedAccountWithExistingKey(t *testing.T) {
 	require.Equal(t, id, ac.Issuer)
 }
 
+func Test_AddManagedAccountWithoutItsSeed(t *testing.T) {
+	as, m := RunTestAccountServer(t)
+	defer as.Close()
+
+	ts := NewTestStoreWithOperatorJWT(t, string(m["operator"]))
+	defer ts.Done(t)
+
+	// the account is given by its public key, so it self signs with the seed
+	// from the keystore; without a usable one the error says why
+	_, pk, _ := CreateAccountKey(t)
+
+	_, err := ExecuteCmd(CreateAddAccountCmd(), "A", "--public-key", pk)
+	require.ErrorContains(t, err, "unable to load the seed for account")
+	require.ErrorContains(t, err, "not in the keystore")
+
+	// the key file holds another key's seed
+	ts.writeOtherSeed(t, pk)
+
+	_, err = ExecuteCmd(CreateAddAccountCmd(), "A", "--public-key", pk)
+	require.ErrorContains(t, err, "unable to load the seed for account")
+	require.ErrorContains(t, err, "does not hold the key")
+	require.False(t, ts.Store.HasAccount("A"))
+}
+
 func Test_AddAccountWithSigningKeyOnly(t *testing.T) {
 	ts := NewTestStore(t, "O")
 	defer ts.Done(t)
