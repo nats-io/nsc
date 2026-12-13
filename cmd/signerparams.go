@@ -16,6 +16,7 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/nats-io/jwt/v2"
@@ -113,18 +114,15 @@ func (p *SignerParams) SelectFromSigners(ctx ActionCtx, signers []string) error 
 }
 
 // setSigner makes kp the signer if it is one of the kinds that can sign, or
-// any key when no kinds are set.
+// any key when no kinds are set. A rejected key leaves the signer unset.
 func (p *SignerParams) setSigner(kp nkeys.KeyPair) error {
+	if len(p.kind) > 0 && !slices.ContainsFunc(p.kind, func(kind nkeys.PrefixByte) bool {
+		return store.KeyPairTypeOk(kind, kp)
+	}) {
+		return fmt.Errorf("unexpected resolved keytype type")
+	}
 	p.signerKP = kp
-	if len(p.kind) == 0 {
-		return nil
-	}
-	for _, kind := range p.kind {
-		if store.KeyPairTypeOk(kind, kp) {
-			return nil
-		}
-	}
-	return fmt.Errorf("unexpected resolved keytype type")
+	return nil
 }
 
 func (p *SignerParams) Edit(ctx ActionCtx) error {

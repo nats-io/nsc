@@ -221,3 +221,27 @@ func Test_SignerParamsSeed(t *testing.T) {
 	_, err = ExecuteCmd(HoistRootFlags(CreateAddUserCmd()), []string{"--name", "a", "-K", string(s)}...)
 	require.NoError(t, err)
 }
+
+func Test_SetSignerRejectedLeavesSignerUnset(t *testing.T) {
+	akp, err := nkeys.CreateAccount()
+	require.NoError(t, err)
+	okp, err := nkeys.CreateOperator()
+	require.NoError(t, err)
+
+	// only operator keys can sign: an account key is rejected and not kept
+	p := SignerParams{kind: []nkeys.PrefixByte{nkeys.PrefixByteOperator}}
+	require.Error(t, p.setSigner(akp))
+	require.Nil(t, p.signerKP)
+
+	require.NoError(t, p.setSigner(okp))
+	require.Equal(t, okp, p.signerKP)
+
+	// a rejected key doesn't replace a signer already set either
+	require.Error(t, p.setSigner(akp))
+	require.Equal(t, okp, p.signerKP)
+
+	// with no kinds, any key is accepted
+	anyKind := SignerParams{}
+	require.NoError(t, anyKind.setSigner(akp))
+	require.Equal(t, akp, anyKind.signerKP)
+}
