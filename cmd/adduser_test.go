@@ -384,6 +384,12 @@ func Test_AddUser_NameWithSlash(t *testing.T) {
 	_, err = ExecuteCmd(HoistRootFlags(CreateAddUserCmd()), []string{"--name", "a\\b"}...)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "name cannot contain '/' or '\\'")
+
+	// the same rule as every store name: no "." or ".."
+	for _, n := range []string{".", ".."} {
+		_, err = ExecuteCmd(HoistRootFlags(CreateAddUserCmd()), []string{"--name", n}...)
+		require.ErrorContains(t, err, "is not valid", n)
+	}
 }
 
 func Test_AddUser_BearerOnDisallowBearerAccount(t *testing.T) {

@@ -582,3 +582,12 @@ func TestRemoveCreatedKeepsOtherFiles(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, entries)
 }
+
+func TestValidName(t *testing.T) {
+	for _, n := range []string{"A", "my account", ".hidden", "a.b", "ünï"} {
+		require.NoError(t, ValidName(n), n)
+	}
+	for _, n := range []string{"", ".", "..", "a/b", `a\b`, "../x", `..\x`, "/abs", "a\x00b", "a\nb", "\x7f"} {
+		require.Error(t, ValidName(n), n)
+	}
+}

@@ -18,13 +18,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
 	"github.com/nats-io/nsc/v2/cmd/store"
 	"github.com/nats-io/nsc/v2/internal/fips"
@@ -596,26 +599,35 @@ func Test_BackupInconsistentStore(t *testing.T) {
 	requireSameStore(t, src, dst)
 }
 
-func Test_BackupForeignIssuerIsAWarning(t *testing.T) {
-	ts := NewEmptyStore(t)
-	defer ts.Done(t)
-	nscRun(t, "add", "operator", "--name", "O")
-	nscRun(t, "add", "account", "--name", "A")
-	// A re-signed by a key that isn't the operator's, as after import account
-	s, err := GetConfig().LoadStore("O")
-	require.NoError(t, err)
-	ac, err := s.ReadAccountClaim("A")
-	require.NoError(t, err)
-	foreign, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
-	require.NoError(t, err)
-	token, err := ac.Encode(foreign)
-	require.NoError(t, err)
-	require.NoError(t, s.Write([]byte(token), store.Accounts, "A", store.JwtName("A")))
+func Test_BackupForeignIssuerIsInconsistent(t *testing.T) {
+	// a post-quantum account can't be verified without its issuer key, an
+	// ed25519 one verifies on its own: both are inconsistent alike
+	for name, alg := range map[string]nkeys.Alg{"mldsa44": nkeys.AlgMLDSA44, "ed25519": nkeys.AlgEd25519} {
+		t.Run(name, func(t *testing.T) {
+			ts := NewEmptyStore(t)
+			defer ts.Done(t)
+			nscRun(t, "add", "operator", "--name", "O", "--alg", name)
+			nscRun(t, "add", "account", "--name", "A")
+			// A re-signed by a key that isn't the operator's
+			s, err := GetConfig().LoadStore("O")
+			require.NoError(t, err)
+			ac, err := s.ReadAccountClaim("A")
+			require.NoError(t, err)
+			foreign, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, alg)
+			require.NoError(t, err)
+			token, err := ac.Encode(foreign)
+			require.NoError(t, err)
+			require.NoError(t, s.Write([]byte(token), store.Accounts, "A", store.JwtName("A")))
 
-	out := filepath.Join(t.TempDir(), "bk.json")
-	o := nscRun(t, "backup", "--output", out)
-	require.Contains(t, o.Out+o.Err, "account O/A: signature not verified - issuer "+mustID(t, foreign)+" is not a key of operator O")
-	require.Empty(t, readWorld(t, out).Inconsistencies)
+			out := filepath.Join(t.TempDir(), "bk.json")
+			err = nscRunErr(t, "backup", "--output", out)
+			require.ErrorContains(t, err, "account O/A")
+			require.NoFileExists(t, out)
+
+			nscRun(t, "backup", "--allow-inconsistent", "--output", out)
+			require.Len(t, readWorld(t, out).Inconsistencies, 1)
+		})
+	}
 }
 
 func Test_BackupStrictUserSignedByIdentity(t *testing.T) {
@@ -769,6 +781,27 @@ func Test_RestoreRefusals(t *testing.T) {
 	f = readWorld(t, bk)
 	f.Store.Operators[0].Nsc.Dir = "../evil"
 	fatal("invalid directory name", writeWorld(t, filepath.Join(dir, "evil.json"), f))
+	// the name and the meta name build paths too: the creds directory and
+	// the operator jwt
+	for i, n := range []string{"../../../tmp/evil", `..\evil`, `a\b`} {
+		f = readWorld(t, bk)
+		f.Store.Operators[0].Name = n
+		fatal("invalid operator name", writeWorld(t, filepath.Join(dir, fmt.Sprintf("name%d.json", i)), f))
+	}
+	f = readWorld(t, bk)
+	var meta map[string]any
+	require.NoError(t, json.Unmarshal(f.Store.Operators[0].Nsc.Meta, &meta))
+	meta["name"] = "../../../tmp/evil"
+	f.Store.Operators[0].Nsc.Meta, err = json.Marshal(meta)
+	require.NoError(t, err)
+	fatal("nsc meta names operator", writeWorld(t, filepath.Join(dir, "meta.json"), f))
+	// two operators in one directory, one of them without nsc metadata
+	f = readWorld(t, bk)
+	p := f.Store.Operators[0]
+	f.Store.Operators[0].Nsc = nil
+	p.Name, p.ID = "P", "P"+p.ID[1:]
+	f.Store.Operators = append(f.Store.Operators, p)
+	fatal("duplicate operator dir", writeWorld(t, filepath.Join(dir, "dirs.json"), f))
 
 	// key sets both ways
 	f = readWorld(t, bk)
@@ -1129,4 +1162,185 @@ func requireOwnerOnly(t *testing.T, info os.FileInfo) {
 		return
 	}
 	require.Equal(t, os.FileMode(0600), info.Mode().Perm())
+}
+
+func Test_RestoreUserIssuedForAnotherAccount(t *testing.T) {
+	src := NewEmptyStore(t)
+	defer src.Done(t)
+	nscRun(t, "add", "operator", "--name", "O")
+	nscRun(t, "add", "account", "--name", "A")
+	nscRun(t, "add", "account", "--name", "B")
+	nscRun(t, "add", "user", "--account", "A", "--name", "U")
+	bk := filepath.Join(t.TempDir(), "bk.json")
+	nscRun(t, "backup", "--output", bk)
+
+	// U, signed by A, says it was issued for B
+	f := readWorld(t, bk)
+	o := &f.Store.Operators[0]
+	ai := slices.IndexFunc(o.Accounts, func(a worldAccount) bool { return a.Name == "A" })
+	bi := slices.IndexFunc(o.Accounts, func(a worldAccount) bool { return a.Name == "B" })
+	u := &o.Accounts[ai].Users[0]
+	uc, ok := store.UnverifiedClaims[*jwt.UserClaims](u.JWT)
+	require.True(t, ok)
+	uc.IssuerAccount = o.Accounts[bi].ID
+	ks := store.NewKeyStore("O")
+	akp, err := ks.GetKeyPair(o.Accounts[ai].ID)
+	require.NoError(t, err)
+	tok, err := uc.Encode(akp)
+	require.NoError(t, err)
+	u.JWT = tok
+	fp := writeWorld(t, filepath.Join(t.TempDir(), "u.json"), f)
+
+	dst := NewEmptyStore(t)
+	defer dst.Done(t)
+	err = nscRunErr(t, "restore", fp)
+	require.ErrorContains(t, err, "issued for account")
+}
+
+func Test_BackupTrimsStoreJWTs(t *testing.T) {
+	ts := NewEmptyStore(t)
+	defer ts.Done(t)
+	nscRun(t, "add", "operator", "--name", "O")
+	nscRun(t, "add", "account", "--name", "A")
+	nscRun(t, "add", "user", "--account", "A", "--name", "U")
+	// a trailing newline, as an editor leaves, isn't a different jwt
+	fp := filepath.Join(ts.StoreDir, "O", store.Accounts, "A", store.Users, store.JwtName("U"))
+	d, err := os.ReadFile(fp)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(fp, append(d, '\n'), 0o600))
+	o := nscRun(t, "backup", "--output", filepath.Join(t.TempDir(), "bk.json"))
+	require.NotContains(t, o.Out+o.Err, "is stale")
+}
+
+func Test_BackupNoKeysSkipsRecoverHint(t *testing.T) {
+	ts := NewEmptyStore(t)
+	defer ts.Done(t)
+	nscRun(t, "add", "operator", "--name", "O")
+	nscRun(t, "add", "account", "--name", "A")
+	o := nscRun(t, "add", "user", "--account", "A", "--name", "U")
+	_ = o
+	// the user's seed is only in its creds file
+	uc, err := GetConfig().LoadStore("O")
+	require.NoError(t, err)
+	claim, err := uc.ReadUserClaim("A", "U")
+	require.NoError(t, err)
+	ks := store.NewKeyStore("O")
+	require.NoError(t, ks.Remove(claim.Subject))
+
+	out := nscRun(t, "backup", "--output", filepath.Join(t.TempDir(), "bk.json"))
+	require.Contains(t, out.Out+out.Err, "use --recover-from-creds")
+	out = nscRun(t, "backup", "--no-keys", "--output", filepath.Join(t.TempDir(), "nk.json"))
+	require.NotContains(t, out.Out+out.Err, "use --recover-from-creds")
+}
+
+func Test_BadFileMovesKeepPaths(t *testing.T) {
+	ts := NewEmptyStore(t)
+	defer ts.Done(t)
+	ks := store.NewKeyStore("O")
+	a := ks.CalcUserCredsPath("A", "admin")
+	b := ks.CalcUserCredsPath("B", "admin")
+	c := &worldChecks{badFiles: []badKeyFile{{a, "bad"}, {b, "bad"}}}
+	msg := c.err(false).Error()
+	var targets []string
+	for _, l := range strings.Split(msg, "\n") {
+		if f := strings.Fields(l); len(f) == 3 && f[0] == "mv" {
+			targets = append(targets, f[2])
+		}
+	}
+	require.Len(t, targets, 2)
+	require.NotEqual(t, targets[0], targets[1], "same-named files don't overwrite each other")
+	require.Contains(t, targets[0], filepath.Join(store.CredsDir, "O", "A", "admin.creds"))
+}
+
+// resignUser replaces the jwt of a user in a backup with one named n, signed
+// by its account
+func resignUser(t *testing.T, f *worldFile, acct string, i int, n string) {
+	t.Helper()
+	o := &f.Store.Operators[0]
+	ai := slices.IndexFunc(o.Accounts, func(a worldAccount) bool { return a.Name == acct })
+	u := &o.Accounts[ai].Users[i]
+	uc, ok := store.UnverifiedClaims[*jwt.UserClaims](u.JWT)
+	require.True(t, ok)
+	uc.Name = n
+	ks := store.NewKeyStore("O")
+	akp, err := ks.GetKeyPair(o.Accounts[ai].ID)
+	require.NoError(t, err)
+	tok, err := uc.Encode(akp)
+	require.NoError(t, err)
+	u.JWT = tok
+}
+
+func Test_RestoreUsesJWTNames(t *testing.T) {
+	src := NewEmptyStore(t)
+	defer src.Done(t)
+	nscRun(t, "add", "operator", "--name", "O")
+	nscRun(t, "add", "account", "--name", "A")
+	nscRun(t, "add", "user", "--account", "A", "--name", "alice")
+	nscRun(t, "add", "user", "--account", "A", "--name", "carol")
+	dir := t.TempDir()
+	bk := filepath.Join(dir, "bk.json")
+	nscRun(t, "backup", "--output", bk)
+
+	// a backup whose names say something else than the jwts: the jwt names
+	// are what is written
+	f := readWorld(t, bk)
+	f.Store.Operators[0].Accounts[0].Users[0].Name = "bob"
+	renamed := writeWorld(t, filepath.Join(dir, "renamed.json"), f)
+
+	// jwt names that aren't one path element, or that two users share
+	f = readWorld(t, bk)
+	resignUser(t, f, "A", 0, "../../../tmp/evil")
+	evil := writeWorld(t, filepath.Join(dir, "evil.json"), f)
+	f = readWorld(t, bk)
+	resignUser(t, f, "A", 1, "ALICE")
+	twins := writeWorld(t, filepath.Join(dir, "twins.json"), f)
+	f = readWorld(t, bk)
+	resignUser(t, f, "A", 0, "al\x00ice")
+	nul := writeWorld(t, filepath.Join(dir, "nul.json"), f)
+
+	dst := NewEmptyStore(t)
+	defer dst.Done(t)
+	err := nscRunErr(t, "restore", "--allow-inconsistent", evil)
+	require.ErrorContains(t, err, "can't be used")
+	err = nscRunErr(t, "restore", "--allow-inconsistent", nul)
+	require.ErrorContains(t, err, "control characters")
+	err = nscRunErr(t, "restore", "--allow-inconsistent", twins)
+	require.ErrorContains(t, err, `another entity is named "ALICE"`)
+	require.Empty(t, GetConfig().ListOperators())
+
+	o := nscRun(t, "restore", renamed)
+	require.Contains(t, o.Out+o.Err, `user O/A/bob is written as "alice", the name in its jwt`)
+	requireSameStore(t, src, dst)
+}
+
+func Test_BackupRefusesFilesOffTheLayout(t *testing.T) {
+	ts := NewEmptyStore(t)
+	defer ts.Done(t)
+	nscRun(t, "add", "operator", "--name", "O")
+	nscRun(t, "add", "account", "--name", "A")
+	nscRun(t, "add", "user", "--account", "A", "--name", "alice")
+	od := filepath.Join(ts.StoreDir, "O")
+	users := filepath.Join(od, store.Accounts, "A", store.Users)
+	bk := filepath.Join(t.TempDir(), "bk.json")
+
+	// a user file renamed by hand
+	require.NoError(t, os.Rename(filepath.Join(users, "alice.jwt"), filepath.Join(users, "bob.jwt")))
+	err := nscRunErr(t, "backup", "--output", bk)
+	require.ErrorContains(t, err, `bob.jwt  holds user "alice" - the file name must match the name in its jwt`)
+	require.ErrorContains(t, err, "nsc describe jwt -f")
+	require.NoFileExists(t, bk)
+	require.NoError(t, os.Rename(filepath.Join(users, "bob.jwt"), filepath.Join(users, "alice.jwt")))
+
+	// a jwt outside the layout, as an old nsc wrote for a name with a path
+	stray := filepath.Join(od, "one", "one", "two.jwt")
+	require.NoError(t, os.MkdirAll(filepath.Dir(stray), 0o700))
+	d, err := os.ReadFile(filepath.Join(od, store.Accounts, "A", "A.jwt"))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(stray, d, 0o600))
+	err = nscRunErr(t, "backup", "--output", bk)
+	require.ErrorContains(t, err, "two.jwt  isn't where nsc keeps jwts")
+	require.NoFileExists(t, bk)
+
+	require.NoError(t, os.RemoveAll(filepath.Join(od, "one")))
+	nscRun(t, "backup", "--output", bk)
 }

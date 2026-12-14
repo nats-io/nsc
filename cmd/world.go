@@ -407,10 +407,8 @@ func checkDuplicates(st *worldStore, keys *worldKeys) error {
 			if err := dup("operator id", o.ID); err != nil {
 				return err
 			}
-			if o.Nsc != nil {
-				if err := dup("operator dir", o.Nsc.Dir); err != nil {
-					return err
-				}
+			if err := dup("operator dir", operatorDir(o)); err != nil {
+				return err
 			}
 			for _, a := range o.Accounts {
 				if err := dup("account", o.Name+"/"+a.Name); err != nil {
@@ -446,8 +444,10 @@ func countUsers(o worldOperator) int {
 	return n
 }
 
+// validName is a name that is safe as one path element, by the same rule the
+// store uses for every entity name
 func validName(n string) bool {
-	return n != "" && n == filepath.Base(n) && !strings.HasPrefix(n, ".")
+	return store.ValidName(n) == nil
 }
 
 // badKeyFile is a keystore file that can't be used: it can't be read, or it
@@ -463,6 +463,8 @@ type badKeyFile struct {
 type worldChecks struct {
 	fatal    []string
 	badFiles []badKeyFile
+	// store files that aren't where or what nsc writes
+	layout   []badKeyFile
 	issues   []worldIssue
 	warnings []string
 }
@@ -507,10 +509,29 @@ func (c *worldChecks) err(allowInconsistent bool) error {
 			fmt.Fprintf(&b, "  %s  %s\n", AbbrevHomePaths(f.path), f.reason)
 		}
 		b.WriteString("back them up and remove them from the keystore, then run again:\n")
-		fmt.Fprintf(&b, "  mkdir -p %s", shellQuote(dir))
-		for _, f := range c.badFiles {
-			fmt.Fprintf(&b, "\n  mv %s %s", shellQuote(f.path), shellQuote(dir+string(filepath.Separator)))
+		// each file keeps its path under the keystore, so files with the same
+		// name in different directories don't overwrite each other
+		for i, f := range c.badFiles {
+			to := filepath.Base(f.path)
+			if rel, err := filepath.Rel(store.GetKeysDir(), f.path); err == nil && !strings.HasPrefix(rel, "..") {
+				to = rel
+			}
+			to = filepath.Join(dir, to)
+			if i > 0 {
+				b.WriteString("\n")
+			}
+			fmt.Fprintf(&b, "  mkdir -p %s\n  mv %s %s", shellQuote(filepath.Dir(to)), shellQuote(f.path), shellQuote(to))
 		}
+	}
+	if len(c.layout) > 0 {
+		if b.Len() > 0 {
+			b.WriteString("\n")
+		}
+		fmt.Fprintf(&b, "the store has %d file(s) that don't match the store layout:\n", len(c.layout))
+		for _, f := range c.layout {
+			fmt.Fprintf(&b, "  %s  %s\n", AbbrevHomePaths(f.path), f.reason)
+		}
+		b.WriteString("inspect them with `nsc describe jwt -f <file>`, then rename, re-issue or\nremove them, and run the backup again.")
 	}
 	// every problem found is listed, so one run shows all there is to fix
 	refused := b.Len() > 0

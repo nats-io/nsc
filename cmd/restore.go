@@ -181,6 +181,8 @@ func (p *RestoreParams) plan() (*restorePlan, error) {
 	}
 	var good map[string]nkeys.KeyPair
 	good, plan.owners = checkSeeds(st, keys, c)
+	// everything is written under the names in the jwts, as nsc itself does
+	p.operators = properNames(p.operators, c)
 
 	// the destination: restore never merges into an operator or replaces a key file
 	if !p.keysOnly {
@@ -227,6 +229,91 @@ func (p *RestoreParams) plan() (*restorePlan, error) {
 		return nil, err
 	}
 	return plan, nil
+}
+
+// properNames returns the operators with every name taken from its jwt: the
+// names a backup records are what it found on disk, the jwt names are what
+// nsc writes, and paths are only ever built from those. A name that differs
+// is reported; one that isn't a valid path element, or that two entities
+// would share, is refused.
+func properNames(ops []worldOperator, c *worldChecks) []worldOperator {
+	var out []worldOperator
+	opNames := map[string]bool{}
+	name := func(entity, recorded, claimed string, seen map[string]bool) (string, bool) {
+		n := store.SafeName(claimed)
+		if err := store.ValidName(n); err != nil {
+			c.fatalf("%s: the name in its jwt (%q) can't be used: %v", entity, claimed, err)
+			return "", false
+		}
+		// the store may be on a file system that ignores case
+		if k := strings.ToLower(n); seen[k] {
+			c.fatalf("%s: another entity is named %q in its jwt", entity, n)
+			return "", false
+		} else {
+			seen[k] = true
+		}
+		if n != recorded {
+			c.warnf("%s is written as %q, the name in its jwt", entity, n)
+		}
+		return n, true
+	}
+	for _, o := range ops {
+		entity := "operator " + o.Name
+		oc, _, err := parseUnverified[*jwt.OperatorClaims](o.JWT)
+		if err != nil {
+			continue // already reported
+		}
+		on, ok := name(entity, o.Name, oc.Name, opNames)
+		if !ok {
+			continue
+		}
+		o.Name = on
+		if o.Nsc != nil {
+			nsc := *o.Nsc
+			nsc.Dir = on
+			var meta map[string]any
+			// rewritten only for a rename, so a restore reproduces the file
+			if err := json.Unmarshal(nsc.Meta, &meta); err == nil && meta["name"] != on {
+				meta["name"] = on
+				if b, err := json.Marshal(meta); err == nil {
+					nsc.Meta = b
+				}
+			}
+			o.Nsc = &nsc
+		}
+		accounts := make([]worldAccount, 0, len(o.Accounts))
+		acctNames := map[string]bool{}
+		for _, a := range o.Accounts {
+			entity := fmt.Sprintf("account %s/%s", on, a.Name)
+			ac, _, err := parseUnverified[*jwt.AccountClaims](a.JWT)
+			if err != nil {
+				continue
+			}
+			an, ok := name(entity, a.Name, ac.Name, acctNames)
+			if !ok {
+				continue
+			}
+			a.Name = an
+			users := make([]worldUser, 0, len(a.Users))
+			userNames := map[string]bool{}
+			for _, u := range a.Users {
+				entity := fmt.Sprintf("user %s/%s/%s", on, an, u.Name)
+				uc, _, err := parseUnverified[*jwt.UserClaims](u.JWT)
+				if err != nil {
+					continue
+				}
+				if un, ok := name(entity, u.Name, uc.Name, userNames); ok {
+					u.Name = un
+					users = append(users, u)
+				}
+			}
+			a.Users = users
+			accounts = append(accounts, a)
+		}
+		o.Accounts = accounts
+		out = append(out, o)
+	}
+	return out
 }
 
 type credsFile struct {
@@ -495,7 +582,10 @@ func sameRefs(got []worldKeyRef, want []worldKeyRef) bool {
 func verifyJWT(c *worldChecks, entity string, ut *jwt.UnverifiedToken, resolve jwt.KeyResolver, parent string) bool {
 	if _, err := ut.Verify(resolve); err != nil {
 		if errors.Is(err, jwt.ErrIssuerKeyRequired) {
-			c.warnf("%s: signature not verified - issuer %s is not a key of %s", entity, ut.Issuer(), parent)
+			// a post-quantum jwt names its issuer by id only, so it can't be
+			// verified without a key of the parent; the same state as an
+			// ed25519 one its parent didn't sign
+			c.inconsistent(issueIssuer, entity, "issuer %s is not a key of %s", ut.Issuer(), parent)
 		} else {
 			c.inconsistent(issueSignature, entity, "%v", err)
 		}
@@ -509,6 +599,11 @@ func verifyJWT(c *worldChecks, entity string, ut *jwt.UnverifiedToken, resolve j
 // Backup runs it too, so it can't write a backup that restore rejects.
 func verifyWorldOperator(o worldOperator, c *worldChecks) {
 	entity := "operator " + o.Name
+	// the name, the directory and the meta name all build paths
+	if !validName(o.Name) {
+		c.fatalf("invalid operator name %q in backup", o.Name)
+		return
+	}
 	if !validName(operatorDir(o)) {
 		c.fatalf("%s: invalid directory name %q", entity, operatorDir(o))
 		return
@@ -520,7 +615,8 @@ func verifyWorldOperator(o worldOperator, c *worldChecks) {
 			return
 		}
 		if meta.Name != o.Name {
-			c.inconsistent(issueMeta, entity, "nsc meta names operator %q", meta.Name)
+			c.fatalf("%s: nsc meta names operator %q", entity, meta.Name)
+			return
 		}
 	}
 	oc, out, err := parseUnverified[*jwt.OperatorClaims](o.JWT)
@@ -566,6 +662,9 @@ func verifyWorldOperator(o worldOperator, c *worldChecks) {
 			// the same rule as nsc validate: under a strict operator, users must be signed by a signing key
 			if verifyJWT(c, entity, uut, ac.ResolveKey, "account "+a.Name) && !ac.DidSignWithStrict(uc, oc.StrictSigningKeyUsage) {
 				c.inconsistent(issueIssuer, entity, "not signed by a key of account %s", a.Name)
+			}
+			if uc.IssuerAccount != "" && uc.IssuerAccount != ac.Subject {
+				c.inconsistent(issueIssuer, entity, "issued for account %s, not %s", uc.IssuerAccount, a.Name)
 			}
 		}
 	}

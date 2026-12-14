@@ -230,9 +230,9 @@ func (p *AddUserParams) Validate(ctx ActionCtx) error {
 		return fmt.Errorf("user name is required")
 	}
 
-	if strings.ContainsAny(p.userName, "/\\") {
+	if err := store.ValidName(p.userName); err != nil {
 		ctx.CurrentCmd().SilenceUsage = false
-		return fmt.Errorf("name cannot contain '/' or '\\'")
+		return err
 	}
 
 	if p.userName == "*" {

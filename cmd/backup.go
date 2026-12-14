@@ -159,11 +159,12 @@ func (p *BackupParams) Run(_ ActionCtx) (store.Status, error) {
 		return nil, fmt.Errorf("no operators found in %#q", cfg.StoreRoot)
 	}
 
+	c := &worldChecks{}
 	st := &worldStore{
 		Context: worldContext{Operator: cfg.Operator, Account: cfg.Account},
 	}
 	for _, d := range dirs {
-		o, err := collectOperator(&cfg.ContextConfig, d)
+		o, err := collectOperator(&cfg.ContextConfig, d, c)
 		if err != nil {
 			return nil, err
 		}
@@ -178,7 +179,6 @@ func (p *BackupParams) Run(_ ActionCtx) (store.Status, error) {
 
 	// check everything before writing anything: the store the way restore
 	// will, and every keystore file the backup reads, even with --no-keys
-	c := &worldChecks{}
 	credsSeeds := collectCreds(st, c, p.recoverCreds)
 	for _, o := range st.Operators {
 		verifyWorldOperator(o, c)
@@ -197,7 +197,7 @@ func (p *BackupParams) Run(_ ActionCtx) (store.Status, error) {
 			// no key file, but a creds file holds the seed
 			if p.recoverCreds {
 				kp = cs.kp
-			} else {
+			} else if !p.noKeys {
 				c.warnf("the seed for user %s is only in its creds file - use --recover-from-creds to back it up", cs.entity)
 			}
 		}
@@ -471,7 +471,7 @@ func collectCreds(st *worldStore, c *worldChecks, recover bool) map[string]creds
 	return seeds
 }
 
-func collectOperator(cfg *ContextConfig, dir string) (*worldOperator, error) {
+func collectOperator(cfg *ContextConfig, dir string, c *worldChecks) (*worldOperator, error) {
 	s, err := cfg.LoadStore(dir)
 	if err != nil {
 		return nil, fmt.Errorf("error loading operator %q: %w", dir, err)
@@ -491,11 +491,20 @@ func collectOperator(cfg *ContextConfig, dir string) (*worldOperator, error) {
 	if err != nil {
 		return nil, fmt.Errorf("error decoding operator %q jwt: %w", dir, err)
 	}
+	// nsc names every file after the name in its jwt; one that doesn't
+	// match was renamed or copied by hand
+	misnamed := func(fp, kind, name, claimed string) {
+		if store.SafeName(claimed) != name {
+			c.layout = append(c.layout, badKeyFile{fp, fmt.Sprintf("holds %s %q - the file name must match the name in its jwt", kind, claimed)})
+		}
+	}
+	misnamed(s.Resolve(store.JwtName(s.GetName())), "operator", s.GetName(), oc.Name)
+	expected := map[string]bool{s.Resolve(store.NSCFile): true, s.Resolve(store.JwtName(s.GetName())): true}
 	o := &worldOperator{
 		worldClaimInfo:    claimInfo(s.GetName(), &oc.ClaimsData),
 		StrictSigningKeys: oc.StrictSigningKeyUsage,
 		SystemAccount:     oc.SystemAccount,
-		JWT:               string(d),
+		JWT:               strings.TrimSpace(string(d)),
 		Keys:              operatorKeyRefs(oc),
 		Nsc:               &worldNsc{Dir: dir, Managed: s.IsManaged(), Meta: json.RawMessage(meta)},
 		Accounts:          []worldAccount{},
@@ -515,11 +524,14 @@ func collectOperator(cfg *ContextConfig, dir string) (*worldOperator, error) {
 		if err != nil {
 			return nil, fmt.Errorf("error decoding account %q jwt: %w", an, err)
 		}
+		afp := s.Resolve(store.Accounts, an, store.JwtName(an))
+		expected[afp] = true
+		misnamed(afp, "account", an, ac.Name)
 		a := worldAccount{
 			worldClaimInfo:    claimInfo(an, &ac.ClaimsData),
 			SystemAccount:     oc.SystemAccount != "" && oc.SystemAccount == ac.Subject,
 			StrictSigningKeys: ac.StrictSigningKeyUsage,
-			JWT:               string(d),
+			JWT:               strings.TrimSpace(string(d)),
 			Keys:              accountKeyRefs(ac),
 			Users:             []worldUser{},
 		}
@@ -537,14 +549,31 @@ func collectOperator(cfg *ContextConfig, dir string) (*worldOperator, error) {
 			if err != nil {
 				return nil, fmt.Errorf("error decoding user %q in account %q jwt: %w", un, an, err)
 			}
+			ufp := s.Resolve(store.Accounts, an, store.Users, store.JwtName(un))
+			expected[ufp] = true
+			misnamed(ufp, "user", un, uc.Name)
 			a.Users = append(a.Users, worldUser{
 				worldClaimInfo: claimInfo(un, &uc.ClaimsData),
 				IssuerAccount:  uc.IssuerAccount,
-				JWT:            string(d),
+				JWT:            strings.TrimSpace(string(d)),
 				Keys:           userKeyRefs(uc),
 			})
 		}
 		o.Accounts = append(o.Accounts, a)
+	}
+	// a jwt anywhere else isn't part of the store and wouldn't be backed up,
+	// as one an old nsc wrote under a name with a path in it
+	err = filepath.WalkDir(s.Dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() && strings.HasSuffix(p, ".jwt") && !expected[p] {
+			c.layout = append(c.layout, badKeyFile{p, "isn't where nsc keeps jwts"})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return o, nil
 }
