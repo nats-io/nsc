@@ -24,6 +24,7 @@ nsc [flags]
 ### SEE ALSO
 
 * [nsc add](nsc_add.md)	 - Add assets such as operators, accounts, imports/exports, users, mappings
+* [nsc backup](nsc_backup.md)	 - Back up operators, accounts, users and their keys to JSON files
 * [nsc completion](nsc_completion.md)	 - Generate the autocompletion script for the specified shell
 * [nsc delete](nsc_delete.md)	 - Delete assets such as accounts/users, imports/exports, mappings
 * [nsc describe](nsc_describe.md)	 - Describe assets such as operators, accounts, users, and jwt files
@@ -40,6 +41,7 @@ nsc [flags]
 * [nsc pull](nsc_pull.md)	 - Pull an operator or account jwt replacing the local jwt with the server's version
 * [nsc push](nsc_push.md)	 - Push an account jwt to an Account JWT Server
 * [nsc reissue](nsc_reissue.md)	 - Re-issue objects with a new identity key
+* [nsc restore](nsc_restore.md)	 - Restore operators, accounts, users and keys from an nsc backup
 * [nsc revocations](nsc_revocations.md)	 - Manage revocation for users and activations from an account
 * [nsc select](nsc_select.md)	 - Set the current operator or account
 * [nsc tool](nsc_tool.md)	 - NATS tools: pub, sub, req, reply, rtt

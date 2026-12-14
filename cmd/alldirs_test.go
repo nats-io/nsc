@@ -282,3 +282,27 @@ func TestOverlappingDirsRefuseOnlyCollidingOperators(t *testing.T) {
 	_, err = ExecuteCmd(CreateAddAccountCmd(), "--name", "A")
 	require.NoError(t, err)
 }
+
+func TestRestoreRefusesCollidingOperator(t *testing.T) {
+	src := NewEmptyStore(t)
+	defer src.Done(t)
+	nscRun(t, "add", "operator", "--name", "keys")
+	bk := filepath.Join(t.TempDir(), "bk.json")
+	nscRun(t, "backup", "--output", bk)
+
+	// restoring into a store directory that is also the keystore
+	ts := NewEmptyStore(t)
+	defer ts.Done(t)
+	d := filepath.Join(ts.Dir, "same")
+	_, err := LoadOrInit(filepath.Join(ts.Dir, "c"), d, d)
+	require.NoError(t, err)
+	err = nscRunErr(t, "restore", "--allow-inconsistent", bk)
+	require.Contains(t, err.Error(), "would collide with the keystore")
+	require.Empty(t, GetConfig().ListOperators())
+
+	// a separate keystore is fine
+	_, err = LoadOrInit(filepath.Join(ts.Dir, "c2"), filepath.Join(ts.Dir, "stores2"), filepath.Join(ts.Dir, "keys2"))
+	require.NoError(t, err)
+	nscRun(t, "restore", bk)
+	require.Equal(t, []string{"keys"}, GetConfig().ListOperators())
+}

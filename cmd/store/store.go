@@ -29,6 +29,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
@@ -121,6 +122,26 @@ func (i *Info) String() string {
 func SafeName(n string) string {
 	n = strings.TrimSpace(n)
 	return n
+}
+
+// ValidName checks that an entity name is safe as one path element, since
+// the store names files and directories after its entities: not empty, not
+// "." or "..", without a path separator of either kind, and without control
+// characters, which no file system takes in every position (NUL in none).
+// Every name that
+// becomes a path is checked with it, wherever the name comes from.
+func ValidName(n string) error {
+	switch {
+	case n == "":
+		return errors.New("name is required")
+	case strings.ContainsAny(n, `/\`) || filepath.Base(n) != n:
+		return errors.New("name cannot contain '/' or '\\'")
+	case n == "." || n == "..":
+		return fmt.Errorf("name %q is not valid", n)
+	case strings.ContainsFunc(n, unicode.IsControl):
+		return fmt.Errorf("name %q cannot contain control characters", n)
+	}
+	return nil
 }
 
 // CreateStore creates a new Store in the specified directory.
@@ -762,8 +783,8 @@ func (s *Store) StoreRaw(data []byte) error {
 	if claimName == "" {
 		return errors.New("jwt claim doesn't have a name")
 	}
-	if claimName == "." || claimName == ".." || strings.ContainsAny(claimName, `/\`) || filepath.Base(claimName) != claimName {
-		return fmt.Errorf("invalid jwt claim name %q", claimName)
+	if err := ValidName(claimName); err != nil {
+		return fmt.Errorf("invalid jwt claim name %q: %w", claimName, err)
 	}
 	var path string
 	switch c := claims.(type) {

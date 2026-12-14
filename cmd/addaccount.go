@@ -188,9 +188,9 @@ func (p *AddAccountParams) Validate(ctx ActionCtx) error {
 		return fmt.Errorf("account name is required")
 	}
 
-	if strings.ContainsAny(p.name, "/\\") {
+	if err := store.ValidName(p.name); err != nil {
 		ctx.CurrentCmd().SilenceUsage = false
-		return fmt.Errorf("name cannot contain '/' or '\\'")
+		return err
 	}
 
 	if p.name == "*" {
