@@ -70,8 +70,8 @@ github.com/nats-io/cliprompts/v2 v2.0.0 h1:VF/H4h1gNbMTlZAQKvXal6XKIEJR9LWLOfCbO
 github.com/nats-io/cliprompts/v2 v2.0.0/go.mod h1:VShjOrI+i3j0OEP9V7IuqfuEI1ysO/TfNfEX2azbNZg=
 github.com/nats-io/jwt/v2 v2.9.1 h1:LR8ZF+fcRyMva3mhD9hPbS2biOY00lltFwEWTKGB82E=
 github.com/nats-io/jwt/v2 v2.9.1/go.mod h1:4vSurP5EQJuBLhMRyyn6BIrviDzS7NTdygvkW6Eqq9g=
-github.com/nats-io/nats-server/v2 v2.15.1-0.20261210164021-398dbe225305 h1:+R3z7P2v6m+uJgqCgMpi7H9m4vujFLVLks8BO+W9cRg=
-github.com/nats-io/nats-server/v2 v2.15.1-0.20261210164021-398dbe225305/go.mod h1:1PBT0bhOPYOwhuUAA8U08uqth8eoT5FpqhUvgmGNHsw=
+github.com/nats-io/nats-server/v2 v2.15.4-RC.2 h1:7bGZ0B0423tWDTnW/ZZ/VJ7NzJg9qFIF2IdBBShSmVc=
+github.com/nats-io/nats-server/v2 v2.15.4-RC.2/go.mod h1:6Xv7yIatdWlcqIzqFkW1uC78c5o8vG3dBrhazEF8WDA=
 github.com/nats-io/nats.go v1.56.0 h1:z1p2yNGsIEoz1j6QhRMmZi4WEiaPBXBeg6qMIM27wzY=
 github.com/nats-io/nats.go v1.56.0/go.mod h1:y+DZoD1oBOYfZTU681eTUiUjI0vbqYGixNVFHcjHJ0k=
 github.com/nats-io/nkeys v0.5.1 h1:vO/05EdcfkZ7NgeGSSn3PQbeBqb/qAAjPIhDbxMAGg0=
