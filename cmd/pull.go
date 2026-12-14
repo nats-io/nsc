@@ -23,6 +23,7 @@ import (
 	cli "github.com/nats-io/cliprompts/v2"
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
 	"github.com/nats-io/nsc/v2/cmd/store"
 	"github.com/nats-io/nsc/v2/internal/fips"
 	"github.com/spf13/cobra"
@@ -40,7 +41,6 @@ func createPullCmd() *cobra.Command {
 
 	cmd.Flags().BoolVarP(&params.All, "all", "A", false, "operator and all accounts under the operator")
 	cmd.Flags().BoolVarP(&params.Overwrite, "overwrite-newer", "F", false, "overwrite local JWTs that are newer than remote")
-	cmd.Flags().BoolVarP(&params.Force, "force", "", false, "store an account JWT whose signature can't be verified because its issuer key is not in the local operator JWT")
 	cmd.Flags().StringVarP(&params.sysAcc, "system-account", "", "", "System account for use with nats-resolver enabled nats-server. (Default is system account specified by operator)")
 	cmd.Flags().StringVarP(&params.sysAccUser, "system-user", "", "", "System account user for use with nats-resolver enabled nats-server. (Default to temporarily generated user)")
 
@@ -59,7 +59,6 @@ type PullParams struct {
 	All        bool
 	Jobs       PullJobs
 	Overwrite  bool
-	Force      bool
 	sysAccUser string // when present use
 	sysAcc     string
 }
@@ -216,10 +215,14 @@ func (p *PullParams) setupJobs(ctx ActionCtx) error {
 
 func (p *PullParams) maybeStoreJWT(ctx ActionCtx, sub *store.Report, token string, expected jwt.Claims, packSubject string) {
 	s := ctx.StoreCtx().Store
-	unverified := false
 	ut, err := jwt.ParseUnverified(strings.TrimSpace(token))
 	if err != nil {
 		sub.AddError("error decoding remote token: %v %s", err, token)
+		return
+	}
+	op, oerr := s.ReadOperatorClaim()
+	if oerr != nil {
+		sub.AddError("error reading local operator claim: %v", oerr)
 		return
 	}
 	remoteClaim, err := store.VerifyToken(ut, s.IssuerResolver(ut, ""))
@@ -234,18 +237,10 @@ func (p *PullParams) maybeStoreJWT(ctx ActionCtx, sub *store.Report, token strin
 		sub.AddError("%s %q: signature not verified - issuer %q is not a key of the operator",
 			ut.Type(), ut.UnverifiedClaims().Claims().Name, ut.Issuer())
 		return
-	case !p.Force:
-		// a key that the local operator JWT doesn't have, as when the operator
-		// added a signing key: the JWT may be fine, the local operator is behind
-		sub.AddError("%s %q: signature not verified - issuer %q is not a key of the local operator; update the operator JWT and pull again, or use --force to store it unverified",
-			ut.Type(), ut.UnverifiedClaims().Claims().Name, ut.Issuer())
-		return
 	default:
-		remoteClaim, unverified = ut.UnverifiedClaims(), true
-	}
-	op, oerr := s.ReadOperatorClaim()
-	if oerr != nil {
-		sub.AddError("error reading local operator claim: %v", oerr)
+		// a post-quantum account whose issuer the local operator JWT doesn't
+		// have can't be verified at all
+		p.refuseUnknownSigner(sub, s, op, ut.UnverifiedClaims().Claims().Name, ut.Issuer())
 		return
 	}
 	switch rc := remoteClaim.(type) {
@@ -283,8 +278,10 @@ func (p *PullParams) maybeStoreJWT(ctx ActionCtx, sub *store.Report, token strin
 			sub.AddError("pulled pack account subject %q does not match key %q", rc.Subject, packSubject)
 			return
 		}
-		if !unverified && !op.DidSign(rc) {
-			sub.AddError("pulled account %q is not signed by local operator %q", rc.Name, op.Name)
+		if !op.DidSign(rc) {
+			// an ed25519 account verifies on its own, but its issuer may still
+			// be a key the local operator JWT doesn't have
+			p.refuseUnknownSigner(sub, s, op, rc.Name, rc.Issuer)
 			return
 		}
 	default:
@@ -309,12 +306,32 @@ func (p *PullParams) maybeStoreJWT(ctx ActionCtx, sub *store.Report, token strin
 		return
 	}
 	sub.AddOK("stored %s %q", remoteClaim.ClaimType(), cd.Name)
-	if unverified {
-		sub.AddWarning("%s %q was stored without verifying its signature - update the operator JWT, then run nsc validate", remoteClaim.ClaimType(), cd.Name)
-	}
 	if sub.OK() {
 		sub.Label = fmt.Sprintf("pulled %q from the account server", cd.Name)
 	}
+}
+
+// refuseUnknownSigner refuses an account its local operator didn't sign. When
+// the issuer is an operator key, the operator most likely changed its signing
+// keys, so it says how to update the operator JWT; for every key type alike.
+func (p *PullParams) refuseUnknownSigner(sub *store.Report, s *store.Store, op *jwt.OperatorClaims, name, issuer string) {
+	if !store.IsPublicKey(nkeys.PrefixByteOperator, issuer) {
+		sub.AddError("pulled account %q is not signed by local operator %q", name, op.Name)
+		return
+	}
+	msg := fmt.Sprintf("account %q is signed by a key the local operator JWT doesn't have.\n"+
+		"the operator's signing keys have changed: you'll need to update the\n"+
+		"operator JWT and possibly refresh all the accounts in your workspace.\n"+
+		"before doing this, make a backup of your environment, then ", name)
+	// pull --all already fetched the operator from an account server, and a
+	// nats-resolver doesn't serve it: either way it comes from its owner
+	if p.All || IsResolverURL(op.AccountServerURL) {
+		msg += fmt.Sprintf("get the current operator JWT\nfrom the operator's owner, copy it to %s, and run:\n\n  nsc pull --all",
+			AbbrevHomePaths(s.Resolve(store.JwtName(s.GetName()))))
+	} else {
+		msg += "run:\n\n  nsc pull --all"
+	}
+	sub.AddError("%s", msg)
 }
 
 func (p *PullParams) Run(ctx ActionCtx) (store.Status, error) {

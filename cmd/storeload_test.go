@@ -266,59 +266,96 @@ func Test_ValidateReportsUserInWrongAccount(t *testing.T) {
 	require.Contains(t, out.Out, `is issued by account`)
 }
 
-func Test_PullUnverifiableAccountRequiresForce(t *testing.T) {
-	okp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
-	require.NoError(t, err)
-	as, m := RunTestAccountServerWithOperatorKP(t, okp, TasOpts{Vers: 2})
-	defer as.Close()
+func Test_PullRefusesUnknownOperatorSigner(t *testing.T) {
+	// the same refusal for a post-quantum account, which can't be verified
+	// without its issuer key, and an ed25519 one, which verifies on its own
+	for _, alg := range []nkeys.Alg{nkeys.AlgMLDSA44, nkeys.AlgEd25519} {
+		t.Run(alg.String(), func(t *testing.T) {
+			okp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, alg)
+			require.NoError(t, err)
+			as, m := RunTestAccountServerWithOperatorKP(t, okp, TasOpts{Vers: 2})
+			defer as.Close()
 
-	ts := NewTestStoreWithOperatorJWT(t, string(m["operator"]))
-	defer ts.Done(t)
-	ts.AddAccount(t, "A")
-	aid, err := ts.GetAccountKey(t, "A").ID()
-	require.NoError(t, err)
+			ts := NewTestStoreWithOperatorJWT(t, string(m["operator"]))
+			defer ts.Done(t)
+			ts.AddAccount(t, "A")
+			aid, err := ts.GetAccountKey(t, "A").ID()
+			require.NoError(t, err)
 
-	// the operator signs with a key that the local operator JWT doesn't have yet
-	sk, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
-	require.NoError(t, err)
-	ac, ok := store.UnverifiedClaims[*jwt.AccountClaims](string(m[aid]))
-	require.True(t, ok)
-	ac.Tags.Add("new-signer")
-	tok, err := ac.Encode(sk)
-	require.NoError(t, err)
-	m[aid] = []byte(tok)
-	skID, err := sk.ID()
-	require.NoError(t, err)
+			// the operator signs with a key that the local operator JWT doesn't have yet
+			sk, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, alg)
+			require.NoError(t, err)
+			ac, ok := store.UnverifiedClaims[*jwt.AccountClaims](string(m[aid]))
+			require.True(t, ok)
+			ac.Tags.Add("new-signer")
+			tok, err := ac.Encode(sk)
+			require.NoError(t, err)
+			m[aid] = []byte(tok)
 
-	out, err := ExecuteCmd(createPullCmd(), "--overwrite-newer")
-	require.Error(t, err)
-	require.Contains(t, out.Out+out.Err, "is not a key of the local operator")
-	local, err := ts.Store.ReadAccountClaim("A")
-	require.NoError(t, err)
-	require.False(t, local.Tags.Contains("new-signer"))
+			out, err := ExecuteCmd(createPullCmd(), "--overwrite-newer")
+			require.Error(t, err)
+			msg := out.Out + out.Err
+			require.Contains(t, msg, "the operator's signing keys have changed")
+			require.Contains(t, msg, "make a backup of your environment")
+			require.Contains(t, msg, "nsc pull --all")
+			require.NotContains(t, msg, "from the operator's owner")
+			local, err := ts.Store.ReadAccountClaim("A")
+			require.NoError(t, err)
+			require.False(t, local.Tags.Contains("new-signer"))
 
-	out, err = ExecuteCmd(createPullCmd(), "--overwrite-newer", "--force")
-	require.NoError(t, err)
-	require.Contains(t, out.Out+out.Err, "stored without verifying its signature")
-	local, err = ts.Store.ReadAccountClaim("A")
-	require.NoError(t, err)
-	require.True(t, local.Tags.Contains("new-signer"))
-	require.Equal(t, skID, local.Issuer)
+			// pull --all fetched the operator and it still lacks the key, so
+			// the operator JWT has to come from its owner
+			out, err = ExecuteCmd(createPullCmd(), "--all", "--overwrite-newer")
+			require.Error(t, err)
+			require.Contains(t, out.Out+out.Err, "from the operator's owner")
+			local, err = ts.Store.ReadAccountClaim("A")
+			require.NoError(t, err)
+			require.False(t, local.Tags.Contains("new-signer"))
 
-	// a signature that doesn't verify is refused even with --force:
-	// signed by the operator, with the signature of another token
-	ac.Tags.Add("tampered")
-	good, err := ac.Encode(okp)
-	require.NoError(t, err)
-	m[aid] = []byte(good[:strings.LastIndex(good, ".")+1] + tok[strings.LastIndex(tok, ".")+1:])
-	_, err = ExecuteCmd(createPullCmd(), "--overwrite-newer", "--force")
-	require.Error(t, err)
-	local, err = ts.Store.ReadAccountClaim("A")
-	require.NoError(t, err)
-	require.False(t, local.Tags.Contains("tampered"))
+			// a signature that doesn't verify is refused: signed by the
+			// operator, with the signature of another token
+			ac.Tags.Add("tampered")
+			good, err := ac.Encode(okp)
+			require.NoError(t, err)
+			m[aid] = []byte(good[:strings.LastIndex(good, ".")+1] + tok[strings.LastIndex(tok, ".")+1:])
+			_, err = ExecuteCmd(createPullCmd(), "--overwrite-newer")
+			require.Error(t, err)
+			local, err = ts.Store.ReadAccountClaim("A")
+			require.NoError(t, err)
+			require.False(t, local.Tags.Contains("tampered"))
+		})
+	}
 }
 
-func Test_PullForceDoesNotStoreUnverifiedOperator(t *testing.T) {
+func Test_PullUnknownSignerResolverHint(t *testing.T) {
+	ts := NewTestStore(t, "O")
+	defer ts.Done(t)
+	op, err := ts.Store.ReadOperatorClaim()
+	require.NoError(t, err)
+	op.AccountServerURL = "nats://localhost:4222"
+	sk, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
+	require.NoError(t, err)
+	skPub, err := sk.PublicKey()
+	require.NoError(t, err)
+
+	var p PullParams
+	r := store.NewReport(store.OK, "pull")
+	p.refuseUnknownSigner(r, ts.Store, op, "A", skPub)
+	require.False(t, r.OK())
+	require.Contains(t, r.Message(), "from the operator's owner, copy it to")
+	require.Contains(t, r.Message(), store.JwtName("O"))
+
+	// an issuer that isn't an operator key isn't a changed signing key
+	akp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
+	require.NoError(t, err)
+	aPub, err := akp.PublicKey()
+	require.NoError(t, err)
+	r = store.NewReport(store.OK, "pull")
+	p.refuseUnknownSigner(r, ts.Store, op, "A", aPub)
+	require.Contains(t, r.Message(), "is not signed by local operator")
+}
+
+func Test_PullDoesNotStoreForgedOperator(t *testing.T) {
 	okp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
 	require.NoError(t, err)
 	as, m := RunTestAccountServerWithOperatorKP(t, okp, TasOpts{Vers: 2})
@@ -347,7 +384,7 @@ func Test_PullForceDoesNotStoreUnverifiedOperator(t *testing.T) {
 	require.NoError(t, err)
 	m["operator"] = []byte(tok)
 
-	out, err := ExecuteCmd(createPullCmd(), "--all", "--overwrite-newer", "--force")
+	out, err := ExecuteCmd(createPullCmd(), "--all", "--overwrite-newer")
 	require.Error(t, err)
 	require.Contains(t, out.Out+out.Err, "is not a key of the operator")
 	local, err := ts.Store.ReadOperatorClaim()
