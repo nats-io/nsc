@@ -108,7 +108,7 @@ func (p *ImportKeysParams) Run(ctx ActionCtx) (store.Status, error) {
 			if j.err != nil {
 				return nil
 			}
-			j.description, j.err = j.keypair.PublicKey()
+			j.description, j.err = j.keypair.ID()
 			if j.err != nil {
 				return nil
 			}

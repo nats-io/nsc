@@ -20,6 +20,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/nats-io/jwt/v2"
@@ -177,7 +178,7 @@ func Test_ProfileStoreAndKeysDir(t *testing.T) {
 
 	out, err := ExecuteCmd(rootCmd, "describe", "operator", "--raw")
 	require.NoError(t, err)
-	ojwt, err := jwt.DecodeOperatorClaims(out.Out)
+	ojwt, err := jwt.DecodeOperatorClaims(strings.TrimSpace(out.Out))
 	require.NoError(t, err)
 	require.Equal(t, "OO", ojwt.Name)
 
@@ -220,7 +221,7 @@ func TestKey_ProfileBasics(t *testing.T) {
 		require.NoError(t, err)
 		oseed, err := ts.OperatorKey.Seed()
 		require.NoError(t, err)
-		opub, err := ts.OperatorKey.PublicKey()
+		opub, err := ts.OperatorKey.ID()
 		require.NoError(t, err)
 
 		var aseed []byte
@@ -230,7 +231,7 @@ func TestKey_ProfileBasics(t *testing.T) {
 			akp := ts.GetAccountKey(t, u.account)
 			aseed, err = akp.Seed()
 			require.NoError(t, err)
-			apub, err = akp.PublicKey()
+			apub, err = akp.ID()
 			require.NoError(t, err)
 		}
 		var useed []byte
@@ -240,7 +241,7 @@ func TestKey_ProfileBasics(t *testing.T) {
 			ukp := ts.GetUserKey(t, u.account, u.user)
 			useed, err = ukp.Seed()
 			require.NoError(t, err)
-			upub, err = ukp.PublicKey()
+			upub, err = ukp.ID()
 			require.NoError(t, err)
 		}
 

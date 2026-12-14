@@ -18,6 +18,7 @@ import (
 
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
+	"github.com/nats-io/nsc/v2/cmd/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -79,7 +80,7 @@ func Test_EditAuthorizationJustUser(t *testing.T) {
 
 	ac, err := ts.Store.ReadAccountClaim("A")
 	require.NoError(t, err)
-	require.Contains(t, ac.Authorization.AuthUsers, uPK)
+	require.Contains(t, ac.Authorization.AuthUsers, store.CanonicalKeyID(uPK))
 }
 
 func Test_EditAuthorizationJustAccount(t *testing.T) {
@@ -107,8 +108,8 @@ func Test_EditAuthorizationDelete(t *testing.T) {
 
 	ac, err := ts.Store.ReadAccountClaim("A")
 	require.NoError(t, err)
-	require.Contains(t, ac.Authorization.AuthUsers, uPK)
-	require.Contains(t, ac.Authorization.AllowedAccounts, aPK)
+	require.Contains(t, ac.Authorization.AuthUsers, store.CanonicalKeyID(uPK))
+	require.Contains(t, ac.Authorization.AllowedAccounts, store.CanonicalKeyID(aPK))
 
 	_, err = ExecuteCmd(createEditAuthorizationCallout(), []string{"--disable"}...)
 	require.NoError(t, err)
@@ -157,10 +158,10 @@ func Test_EditAuthorizationDeleteUser(t *testing.T) {
 
 	ac, err := ts.Store.ReadAccountClaim("A")
 	require.NoError(t, err)
-	require.Contains(t, ac.Authorization.AuthUsers, uPK)
-	require.Contains(t, ac.Authorization.AuthUsers, u2PK)
-	require.Contains(t, ac.Authorization.AllowedAccounts, aPK)
-	require.Contains(t, ac.Authorization.AllowedAccounts, a2PK)
+	require.Contains(t, ac.Authorization.AuthUsers, store.CanonicalKeyID(uPK))
+	require.Contains(t, ac.Authorization.AuthUsers, store.CanonicalKeyID(u2PK))
+	require.Contains(t, ac.Authorization.AllowedAccounts, store.CanonicalKeyID(aPK))
+	require.Contains(t, ac.Authorization.AllowedAccounts, store.CanonicalKeyID(a2PK))
 
 	_, err = ExecuteCmd(createEditAuthorizationCallout(), []string{"--rm-auth-user", u2PK,
 		"--rm-allowed-account", a2PK}...)
@@ -168,10 +169,10 @@ func Test_EditAuthorizationDeleteUser(t *testing.T) {
 
 	ac, err = ts.Store.ReadAccountClaim("A")
 	require.NoError(t, err)
-	require.Contains(t, ac.Authorization.AuthUsers, uPK)
-	require.NotContains(t, ac.Authorization.AuthUsers, u2PK)
-	require.Contains(t, ac.Authorization.AllowedAccounts, aPK)
-	require.NotContains(t, ac.Authorization.AllowedAccounts, a2PK)
+	require.Contains(t, ac.Authorization.AuthUsers, store.CanonicalKeyID(uPK))
+	require.NotContains(t, ac.Authorization.AuthUsers, store.CanonicalKeyID(u2PK))
+	require.Contains(t, ac.Authorization.AllowedAccounts, store.CanonicalKeyID(aPK))
+	require.NotContains(t, ac.Authorization.AllowedAccounts, store.CanonicalKeyID(a2PK))
 }
 
 func Test_EditAuthorizationCurveKey(t *testing.T) {
@@ -192,10 +193,10 @@ func Test_EditAuthorizationCurveKey(t *testing.T) {
 
 	ac, err := ts.Store.ReadAccountClaim("A")
 	require.NoError(t, err)
-	require.Contains(t, ac.Authorization.AuthUsers, uPK)
-	require.Contains(t, ac.Authorization.AuthUsers, u2PK)
-	require.Contains(t, ac.Authorization.AllowedAccounts, aPK)
-	require.Contains(t, ac.Authorization.AllowedAccounts, a2PK)
+	require.Contains(t, ac.Authorization.AuthUsers, store.CanonicalKeyID(uPK))
+	require.Contains(t, ac.Authorization.AuthUsers, store.CanonicalKeyID(u2PK))
+	require.Contains(t, ac.Authorization.AllowedAccounts, store.CanonicalKeyID(aPK))
+	require.Contains(t, ac.Authorization.AllowedAccounts, store.CanonicalKeyID(a2PK))
 	require.NotEmpty(t, ac.Authorization.XKey)
 	require.True(t, nkeys.IsValidPublicCurveKey(ac.Authorization.XKey))
 
@@ -213,9 +214,9 @@ func Test_EditAuthorizationCurveKey(t *testing.T) {
 
 	ac, err = ts.Store.ReadAccountClaim("A")
 	require.NoError(t, err)
-	require.Contains(t, ac.Authorization.AuthUsers, uPK)
-	require.NotContains(t, ac.Authorization.AuthUsers, u2PK)
-	require.Contains(t, ac.Authorization.AllowedAccounts, aPK)
-	require.NotContains(t, ac.Authorization.AllowedAccounts, a2PK)
+	require.Contains(t, ac.Authorization.AuthUsers, store.CanonicalKeyID(uPK))
+	require.NotContains(t, ac.Authorization.AuthUsers, store.CanonicalKeyID(u2PK))
+	require.Contains(t, ac.Authorization.AllowedAccounts, store.CanonicalKeyID(aPK))
+	require.NotContains(t, ac.Authorization.AllowedAccounts, store.CanonicalKeyID(a2PK))
 	require.Empty(t, ac.Authorization.XKey)
 }

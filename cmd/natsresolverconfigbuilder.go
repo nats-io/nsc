@@ -16,17 +16,22 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/nats-io/jwt/v2"
+
+	"github.com/nats-io/nsc/v2/cmd/store"
 )
 
 type NatsResolverConfigBuilder struct {
-	operator       string
-	operatorName   string
-	sysAccountSubj string
-	sysAccount     string
-	sysAccountName string
-	cache          bool
+	operator        string
+	operatorClaim   *jwt.OperatorClaims
+	operatorName    string
+	sysAccountSubj  string
+	sysAccount      string
+	sysAccountName  string
+	pendingSysToken string
+	cache           bool
 }
 
 func NewNatsResolverConfigBuilder(cache bool) *NatsResolverConfigBuilder {
@@ -35,25 +40,40 @@ func NewNatsResolverConfigBuilder(cache bool) *NatsResolverConfigBuilder {
 }
 
 func (cb *NatsResolverConfigBuilder) Add(rawClaim []byte) error {
-	token := string(rawClaim)
-	gc, err := jwt.DecodeGeneric(token)
+	token := strings.TrimSpace(string(rawClaim))
+	ut, err := jwt.ParseUnverified(token)
 	if err != nil {
 		return err
 	}
-	switch gc.ClaimType() {
+	switch ut.Type() {
 	case jwt.OperatorClaim:
-		if claim, err := jwt.DecodeOperatorClaims(token); err != nil {
+		c, err := ut.Verify(nil)
+		if err != nil {
 			return err
-		} else {
-			cb.operator = token
-			cb.operatorName = claim.Name
 		}
+		claim := c.(*jwt.OperatorClaims)
+		cb.operator = token
+		cb.operatorClaim = claim
+		cb.operatorName = claim.Name
 	case jwt.AccountClaim:
-		if claim, err := jwt.DecodeAccountClaims(token); err != nil {
+		c, err := store.VerifyToken(ut, cb.operatorClaim.ResolveKey)
+		if cb.operatorClaim == nil && errors.Is(err, jwt.ErrIssuerKeyRequired) {
+			claim := ut.UnverifiedClaims().(*jwt.AccountClaims)
+			if claim.Subject == cb.sysAccountSubj {
+				cb.sysAccount = token
+				cb.sysAccountName = claim.Name
+				cb.pendingSysToken = token
+			}
+			return nil
+		}
+		if err != nil {
 			return err
-		} else if claim.Subject == cb.sysAccountSubj {
+		}
+		claim := c.(*jwt.AccountClaims)
+		if claim.Subject == cb.sysAccountSubj {
 			cb.sysAccount = token
 			cb.sysAccountName = claim.Name
+			cb.pendingSysToken = ""
 		}
 	}
 	return nil
@@ -138,6 +158,16 @@ func (cb *NatsResolverConfigBuilder) Generate() ([]byte, error) {
 	}
 	if cb.sysAccountSubj == "" || cb.sysAccount == "" {
 		return nil, errors.New("system account is not set")
+	}
+	if cb.pendingSysToken != "" {
+		ut, err := jwt.ParseUnverified(cb.pendingSysToken)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := store.VerifyToken(ut, cb.operatorClaim.ResolveKey); err != nil {
+			return nil, err
+		}
+		cb.pendingSysToken = ""
 	}
 	tmpl := tmplFull
 	if cb.cache {

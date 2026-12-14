@@ -62,7 +62,7 @@ func (p *DescribeAccountParams) Load(ctx ActionCtx) error {
 	if err != nil {
 		return err
 	}
-	return p.Init()
+	return p.InitWithStore(ctx.StoreCtx().Store)
 }
 
 func (p *DescribeAccountParams) Validate(ctx ActionCtx) error {

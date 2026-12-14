@@ -203,7 +203,7 @@ func (k *KeyStore) MaybeStoreUserCreds(account string, user string, data []byte)
 		return "", fmt.Errorf("unable to store user creds file - error reading creds data: %w", err)
 	}
 
-	pk, err := kp.PublicKey()
+	pk, err := kp.ID()
 	if err != nil {
 		return "", fmt.Errorf("unable to get the public key from the seed in the creds: %w", err)
 	}
@@ -225,12 +225,26 @@ func (k *KeyStore) MaybeStoreUserCreds(account string, user string, data []byte)
 	return fp, os.WriteFile(fp, data, 0600)
 }
 
+// CanonicalKeyID normalizes a full encoded NKey public key to its canonical short ID.
+// For classical Ed25519/X25519 keys this returns the key unchanged; for post-quantum
+// full public keys it derives the short hash ID. If pubkey is already a canonical ID
+// or is not a full public key, it is returned unchanged.
+func CanonicalKeyID(pubkey string) string {
+	if pubkey == "" {
+		return ""
+	}
+	if id, err := nkeys.IDFromPublicKey(pubkey); err == nil {
+		return id
+	}
+	return pubkey
+}
+
 func keypath(kp nkeys.KeyPair) (string, error) {
-	pk, err := kp.PublicKey()
+	id, err := kp.ID()
 	if err != nil {
 		return "", err
 	}
-	return GetKeyPath(pk), nil
+	return GetKeyPath(id), nil
 }
 
 func makeKeyStore(dir string) error {
@@ -251,16 +265,70 @@ func (k *KeyStore) GetKeyPath(pubkey string) string {
 }
 
 func GetKeyPath(pubkey string) string {
-	if pubkey == "" {
+	return keyPathForID(CanonicalKeyID(pubkey))
+}
+
+func keyPathForID(id string) string {
+	rel := keyRelPath(id)
+	if rel == "" {
 		return ""
 	}
-	kind := pubkey[0:1]
-	shard := pubkey[1:3]
-	return filepath.Join(GetKeysDir(), KeysDir, kind, shard, fmt.Sprintf("%s%s", pubkey, NKeyExtension))
+	return filepath.Join(GetKeysDir(), KeysDir, rel)
+}
+
+// keyRelPath is the path of a key under the keys directory. Every directory is
+// a run of characters from the start of the id, so the path can be read off
+// the id:
+//
+//	ed25519:      <kind>/<id[1:3]>/<id>.nk           A/CX/ACX....nk
+//	post-quantum: <kind>/PQ<alg>/<id[4:6]>/<id>.nk   A/PQ2/QH/APQ2QH....nk
+//
+// A post-quantum id starts with <kind>PQ<alg>, the same for every key of a
+// kind and algorithm, so it gets a directory of its own and the shard is the
+// two characters after it. The second character of an ed25519 key is never
+// 'P'. The id is only sliced, not decoded, so ids of algorithms this build
+// doesn't know are placed by the same rule. Anything that isn't base32 has no
+// path, so a lookup can't reach outside the keystore; the charset is checked
+// by hand because the nkeys validators also check the checksum, which would
+// reject ids of algorithms this build doesn't know.
+func keyRelPath(id string) string {
+	if len(id) < 3 || !isBase32(id) {
+		return ""
+	}
+	if len(id) > 6 && id[1:3] == "PQ" {
+		return filepath.Join(id[0:1], id[1:4], id[4:6], id+NKeyExtension)
+	}
+	return filepath.Join(id[0:1], id[1:3], id+NKeyExtension)
+}
+
+// isBase32 reports whether s only has the characters of an encoded nkey.
+func isBase32(s string) bool {
+	for _, c := range s {
+		if (c < 'A' || c > 'Z') && (c < '2' || c > '7') {
+			return false
+		}
+	}
+	return true
 }
 
 func (k *KeyStore) GetKeyPair(pubkey string) (nkeys.KeyPair, error) {
-	return k.Read(GetKeyPath(pubkey))
+	id := CanonicalKeyID(pubkey)
+	fp := keyPathForID(id)
+	if fp == "" {
+		return nil, fmt.Errorf("invalid key %q", pubkey)
+	}
+	kp, err := k.Read(fp)
+	if err != nil || kp == nil {
+		return kp, err
+	}
+	// the file must hold the seed of the key it is named after
+	if kid, err := kp.ID(); err != nil || kid != id {
+		return nil, fmt.Errorf("key file %#q does not hold the key %q", fp, id)
+	}
+	if _, err := kp.Seed(); err != nil {
+		return nil, fmt.Errorf("key file %#q does not hold a seed", fp)
+	}
+	return kp, nil
 }
 
 func (k *KeyStore) GetPublicKey(pubkey string) (string, error) {
@@ -269,11 +337,7 @@ func (k *KeyStore) GetPublicKey(pubkey string) (string, error) {
 
 func (k *KeyStore) HasPrivateKey(pubkey string) bool {
 	kp, err := k.GetKeyPair(pubkey)
-	if kp == nil || err != nil {
-		return false
-	}
-	_, err = kp.Seed()
-	return err == nil
+	return kp != nil && err == nil
 }
 
 func (k *KeyStore) GetSeed(pubkey string) (string, error) {
@@ -281,12 +345,21 @@ func (k *KeyStore) GetSeed(pubkey string) (string, error) {
 }
 
 func (k *KeyStore) getPublicKey(kp nkeys.KeyPair, err error) (string, error) {
+	if err != nil {
+		return "", err
+	}
+	if kp == nil {
+		return "", errors.New("key not found")
+	}
 	return kp.PublicKey()
 }
 
 func (k *KeyStore) getSeed(kp nkeys.KeyPair, err error) (string, error) {
 	if err != nil {
 		return "", err
+	}
+	if kp == nil {
+		return "", errors.New("key not found")
 	}
 	d, err := kp.Seed()
 	if err != nil {
@@ -297,6 +370,9 @@ func (k *KeyStore) getSeed(kp nkeys.KeyPair, err error) (string, error) {
 
 func (k *KeyStore) Remove(pubkey string) error {
 	kp := GetKeyPath(pubkey)
+	if kp == "" {
+		return nil
+	}
 	_, err := os.Stat(kp)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -307,13 +383,13 @@ func (k *KeyStore) Remove(pubkey string) error {
 	if err := os.Remove(kp); err != nil {
 		return err
 	}
-	pd := filepath.Dir(kp)
-	entries, err := os.ReadDir(pd)
-	// nothing to do from here, but attempt to cleanup
-	// empty directories - go won't delete empty dirs
-	// but we check anyway
-	if err == nil && len(entries) == 0 {
-		os.Remove(pd)
+	// remove the directories the key leaves empty, up to its kind directory;
+	// removing a directory that isn't empty fails, which ends the walk
+	root := filepath.Join(GetKeysDir(), KeysDir)
+	for pd := filepath.Dir(kp); filepath.Dir(pd) != root; pd = filepath.Dir(pd) {
+		if os.Remove(pd) != nil {
+			break
+		}
 	}
 	return nil
 }
@@ -390,15 +466,17 @@ func (k *KeyStore) Read(path string) (nkeys.KeyPair, error) {
 }
 
 func Match(pubkey string, kp nkeys.KeyPair) bool {
+	if kp == nil || pubkey == "" {
+		return false
+	}
+	if id, err := kp.ID(); err == nil && (pubkey == id || CanonicalKeyID(pubkey) == id) {
+		return true
+	}
 	pk, err := kp.PublicKey()
 	if err != nil {
 		return false
 	}
-	if pubkey != pk {
-		return false
-	}
-
-	return true
+	return pubkey == pk
 }
 
 func dataFromFile(path string) ([]byte, error) {
@@ -461,11 +539,14 @@ type NKeyFactory func() (nkeys.KeyPair, error)
 type KeyTypeFn func(string) bool
 
 func KeyPairTypeOk(kind nkeys.PrefixByte, kp nkeys.KeyPair) bool {
-	d, _ := kp.PublicKey()
-	return IsPublicKey(kind, d)
+	if kp == nil {
+		return false
+	}
+	return nkeys.CompatibleKeyPair(kp, kind) == nil
 }
 
-func IsPublicKey(kind nkeys.PrefixByte, key string) bool {
+// IsFullPublicKey reports whether key is a valid encoded full public key of the given kind.
+func IsFullPublicKey(kind nkeys.PrefixByte, key string) bool {
 	var f KeyTypeFn
 	switch kind {
 	case nkeys.PrefixByteAccount:
@@ -486,34 +567,32 @@ func IsPublicKey(kind nkeys.PrefixByte, key string) bool {
 	return f(key)
 }
 
+// IsKeyID reports whether key is a valid canonical key ID of the given kind
+// (an Ed25519/X25519 public key or a post-quantum hash ID).
+func IsKeyID(kind nkeys.PrefixByte, key string) bool {
+	return nkeys.IsValidID(key) && nkeys.Prefix(key) == kind
+}
+
+// IsPublicKey reports whether key is either a valid full public key or a valid
+// canonical key ID of the given kind.
+func IsPublicKey(kind nkeys.PrefixByte, key string) bool {
+	return IsFullPublicKey(kind, key) || IsKeyID(kind, key)
+}
+
+// PubKeyType returns the role prefix of a valid full public key or canonical key ID.
 func PubKeyType(pk string) (nkeys.PrefixByte, error) {
-	if nkeys.IsValidPublicOperatorKey(pk) {
-		return nkeys.PrefixByteOperator, nil
-	}
-	if nkeys.IsValidPublicAccountKey(pk) {
-		return nkeys.PrefixByteAccount, nil
-	}
-	if nkeys.IsValidPublicClusterKey(pk) {
-		return nkeys.PrefixByteCluster, nil
-	}
-	if nkeys.IsValidPublicServerKey(pk) {
-		return nkeys.PrefixByteServer, nil
-	}
-	if nkeys.IsValidPublicUserKey(pk) {
-		return nkeys.PrefixByteUser, nil
-	}
-	if nkeys.IsValidPublicCurveKey(pk) {
-		return nkeys.PrefixByteCurve, nil
+	if nkeys.IsValidPublicKey(pk) || nkeys.IsValidID(pk) {
+		return nkeys.Prefix(pk), nil
 	}
 	return 0, fmt.Errorf("unsupported key type")
 }
 
 func KeyType(kp nkeys.KeyPair) (nkeys.PrefixByte, error) {
-	pk, err := kp.PublicKey()
+	id, err := kp.ID()
 	if err != nil {
 		return 0, err
 	}
-	return PubKeyType(pk)
+	return PubKeyType(id)
 }
 
 func dirExists(fp string) (bool, error) {
@@ -580,14 +659,15 @@ func migrateKey(src string, to string) (string, error) {
 			return "", fmt.Errorf("error processing %#q: %w", src, err)
 		}
 
-		pk, err := kp.PublicKey()
+		id, err := kp.ID()
 		if err != nil {
 			return "", fmt.Errorf("error processing %#q: %v", src, err)
 		}
-		kind := pk[0:1]
-		shard := pk[1:3]
-
-		fp := filepath.Join(to, "keys", kind, shard, fmt.Sprintf("%s%s", pk, NKeyExtension))
+		rel := keyRelPath(id)
+		if rel == "" {
+			return "", fmt.Errorf("error processing %#q: invalid key id", src)
+		}
+		fp := filepath.Join(to, "keys", rel)
 		if err := MaybeMakeDir(filepath.Dir(fp)); err != nil {
 			return "", err
 		}
@@ -660,7 +740,9 @@ func Write(name string, data []byte) error {
 	return os.WriteFile(name, data, 0600)
 }
 
-func ExtractSeed(s string) (nkeys.KeyPair, error) {
+// ExtractSeedText returns the seed text from s. It removes the decoration of a
+// seed file if there is one. It does not decode the seed.
+func ExtractSeedText(s string) string {
 	lines := strings.Split(s, "\n")
 	// tolerate crlf line endings and indentation
 	for i, v := range lines {
@@ -683,7 +765,11 @@ func ExtractSeed(s string) (nkeys.KeyPair, error) {
 		lines := lines[start:end]
 		s = strings.Join(lines, "")
 	}
-	return nkeys.FromSeed([]byte(strings.TrimSpace(s)))
+	return strings.TrimSpace(s)
+}
+
+func ExtractSeed(s string) (nkeys.KeyPair, error) {
+	return nkeys.FromSeed([]byte(ExtractSeedText(s)))
 }
 
 func AbbrevHomePaths(fp string) string {

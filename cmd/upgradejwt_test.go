@@ -82,7 +82,10 @@ func executePassingCmd(t *testing.T, args ...string) {
 
 func createOperator(t *testing.T, tempDir string, opName string) (fileV1 string, tokenV1 string, fileV2 string, tokenV2 string, kp nkeys.KeyPair, pub string) {
 	var err error
-	_, pub, kp = CreateOperatorKey(t)
+	kp, err = nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
+	require.NoError(t, err)
+	pub, err = kp.PublicKey()
+	require.NoError(t, err)
 
 	ocV1 := jwtv1.NewOperatorClaims(pub)
 	ocV1.Name = opName

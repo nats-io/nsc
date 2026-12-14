@@ -21,6 +21,7 @@ import (
 	"github.com/nats-io/jwt/v2"
 
 	"github.com/nats-io/nkeys"
+	"github.com/nats-io/nsc/v2/cmd/store"
 	"github.com/stretchr/testify/require"
 )
 
@@ -307,13 +308,13 @@ func Test_EditAccountSk(t *testing.T) {
 	ts.AddAccountWithSigner(t, "A", sk)
 	ac, err := ts.Store.ReadAccountClaim("A")
 	require.NoError(t, err)
-	require.Equal(t, ac.Issuer, pSk)
+	require.Equal(t, ac.Issuer, store.CanonicalKeyID(pSk))
 
 	_, err = ExecuteCmd(createEditAccount(), []string{"--tag", "foo"}...)
 	require.NoError(t, err)
 	ac, err = ts.Store.ReadAccountClaim("A")
 	require.NoError(t, err)
-	require.Equal(t, ac.Issuer, pSk)
+	require.Equal(t, ac.Issuer, store.CanonicalKeyID(pSk))
 }
 
 func Test_EditOperatorDisallowBearerToken(t *testing.T) {

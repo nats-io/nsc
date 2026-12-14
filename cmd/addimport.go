@@ -60,17 +60,18 @@ func init() {
 type AddImportParams struct {
 	AccountContextParams
 	SignerParams
-	srcAccount PubKeyParams
-	claim      *jwt.AccountClaims
-	local      string
-	token      []byte
-	tokenSrc   string
-	remote     string
-	service    bool
-	name       string
-	public     bool
-	share      bool
-	allowTrace bool
+	srcAccount           PubKeyParams
+	claim                *jwt.AccountClaims
+	local                string
+	token                []byte
+	tokenSrc             string
+	unverifiedActivation bool
+	remote               string
+	service              bool
+	name                 string
+	public               bool
+	share                bool
+	allowTrace           bool
 }
 
 func (p *AddImportParams) longHelp() string {
@@ -249,14 +250,42 @@ func (p *AddImportParams) generateToken(ctx ActionCtx, c *AccountExportChoice) e
 	ap.export = *c.Selection
 	ap.subject = p.remote
 
-	// collect the possible signers
+	// collect authorized activation signers (honoring strict mode and excluding scoped keys)
+	oc, err := ctx.StoreCtx().Store.ReadOperatorClaim()
+	if err != nil {
+		return err
+	}
+	strict := oc.StrictSigningKeyUsage || srcAC.StrictSigningKeyUsage
 	var signers []string
-	signers = append(signers, srcAC.Subject)
-	signers = append(signers, srcAC.SigningKeys.Keys()...)
+	if !strict {
+		if pid := srcAC.PrincipalID(); pid != "" {
+			signers = append(signers, pid)
+		}
+	}
+	for k, sc := range srcAC.SigningKeys {
+		if sc == nil {
+			signers = append(signers, store.CanonicalKeyID(k))
+		}
+	}
+	if len(signers) == 0 {
+		return fmt.Errorf("account %q has no eligible unscoped signing keys to issue activation tokens", srcAC.Name)
+	}
 
 	ap.SignerParams.SetPrompt(fmt.Sprintf("select the signing key for account %q [%s]", srcAC.Name, srcAC.Subject))
 	if err := ap.SelectFromSigners(ctx, signers); err != nil {
 		return err
+	}
+	if ap.signerKP != nil {
+		spub, serr := ap.signerKP.ID()
+		if serr != nil {
+			return serr
+		}
+		if sc, ok := srcAC.SigningKeys.GetScope(spub); ok && sc != nil {
+			return fmt.Errorf("scoped signing key %q cannot sign activation tokens", spub)
+		}
+		if strict && !srcAC.SigningKeys.Contains(spub) {
+			return fmt.Errorf("account %q requires activation tokens to be signed with a signing key", srcAC.Name)
+		}
 	}
 
 	if _, err := ap.Run(ctx); err != nil {
@@ -363,7 +392,7 @@ func (p *AddImportParams) Load(ctx ActionCtx) error {
 	return nil
 }
 
-func (p *AddImportParams) initFromActivation(_ ActionCtx) error {
+func (p *AddImportParams) initFromActivation(ctx ActionCtx) error {
 	var err error
 	if p.token == nil {
 		p.token, err = p.loadImport()
@@ -372,7 +401,14 @@ func (p *AddImportParams) initFromActivation(_ ActionCtx) error {
 		}
 	}
 
-	ac, err := jwt.DecodeActivationClaims(string(p.token))
+	ac, err := ctx.StoreCtx().Store.DecodeActivationClaims(string(p.token), "")
+	if err != nil && errors.Is(err, jwt.ErrIssuerKeyRequired) {
+		if uac, ok := store.UnverifiedClaims[*jwt.ActivationClaims](string(p.token)); ok {
+			ac = uac
+			p.unverifiedActivation = true
+			err = nil
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -488,7 +524,7 @@ func (p *AddImportParams) Validate(ctx ActionCtx) error {
 		}
 	}
 
-	if err = p.SignerParams.Resolve(ctx); err != nil {
+	if err = p.SignerParams.ResolveForAccount(ctx, p.claim, ""); err != nil {
 		return err
 	}
 
@@ -514,7 +550,7 @@ func (p *AddImportParams) Run(ctx ActionCtx) (store.Status, error) {
 		return nil, err
 	}
 
-	ac, err := jwt.DecodeAccountClaims(token)
+	ac, err := ctx.StoreCtx().Store.DecodeAccountClaims(token)
 	if err != nil {
 		return nil, err
 	}
@@ -535,6 +571,9 @@ func (p *AddImportParams) Run(ctx ActionCtx) (store.Status, error) {
 	StoreAccountAndUpdateStatus(ctx, token, r)
 	if r.HasNoErrors() {
 		r.AddOK("added %s import %q", kind, p.remote)
+		if p.unverifiedActivation {
+			r.AddWarning("activation token signature was not verified locally because the exporting account's post-quantum public key is not in this store")
+		}
 	}
 	return r, err
 }

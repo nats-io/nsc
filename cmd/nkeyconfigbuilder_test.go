@@ -33,6 +33,9 @@ func Test_NkeyResolverBasicProperties(t *testing.T) {
 	ts.AddUser(t, "B", "ub")
 
 	builder := NewNKeyConfigBuilder()
+	op, err := ts.Store.Read(store.JwtName("O"))
+	require.NoError(t, err)
+	require.NoError(t, builder.Add(op))
 
 	a, err := ts.Store.Read(store.Accounts, "A", store.JwtName("A"))
 	require.NoError(t, err)
@@ -66,8 +69,8 @@ func Test_NkeyResolverBasicProperties(t *testing.T) {
 	conf = strings.ReplaceAll(conf, "\n", "")
 
 	require.Contains(t, conf, "accounts:{")
-	require.Contains(t, conf, fmt.Sprintf("A:{users:[{nkey:%s}]}", uac.Subject))
-	require.Contains(t, conf, fmt.Sprintf("B:{users:[{nkey:%s}]}", ubc.Subject))
+	require.Contains(t, conf, fmt.Sprintf("A:{users:[{nkey:%s}]}", uac.SubjectPublicKey()))
+	require.Contains(t, conf, fmt.Sprintf("B:{users:[{nkey:%s}]}", ubc.SubjectPublicKey()))
 }
 
 func Test_NkeyResolverExportsStreamsServices(t *testing.T) {
@@ -78,6 +81,9 @@ func Test_NkeyResolverExportsStreamsServices(t *testing.T) {
 	ts.AddExport(t, "A", jwt.Stream, "stream.>", 0, true)
 
 	builder := NewNKeyConfigBuilder()
+	op, err := ts.Store.Read(store.JwtName("O"))
+	require.NoError(t, err)
+	require.NoError(t, builder.Add(op))
 
 	a, err := ts.Store.Read(store.Accounts, "A", store.JwtName("A"))
 	require.NoError(t, err)
@@ -104,6 +110,9 @@ func Test_NkeyResolverExportsPrivateStreamsServices(t *testing.T) {
 	ts.AddExport(t, "A", jwt.Stream, "stream.>", 0, false)
 
 	builder := NewNKeyConfigBuilder()
+	op, err := ts.Store.Read(store.JwtName("O"))
+	require.NoError(t, err)
+	require.NoError(t, builder.Add(op))
 
 	a, err := ts.Store.Read(store.Accounts, "A", store.JwtName("A"))
 	require.NoError(t, err)
@@ -135,6 +144,9 @@ func Test_NkeyResolverMapsImporter(t *testing.T) {
 	ts.AddImport(t, "A", jwt.Stream, "stream.a", "B")
 
 	builder := NewNKeyConfigBuilder()
+	op, err := ts.Store.Read(store.JwtName("O"))
+	require.NoError(t, err)
+	require.NoError(t, builder.Add(op))
 
 	a, err := ts.Store.Read(store.Accounts, "A", store.JwtName("A"))
 	require.NoError(t, err)
@@ -170,7 +182,7 @@ func Test_NkeyResolverAddsSigningKeyUser(t *testing.T) {
 	ac, err := ts.Store.ReadAccountClaim("A")
 	require.NoError(t, err)
 	ac.SigningKeys.Add(pk)
-	token, err := ac.Encode(sk)
+	token, err := ac.Encode(ts.OperatorKey)
 	require.NoError(t, err)
 	rs, err := ts.Store.StoreClaim([]byte(token))
 	require.NoError(t, err)
@@ -179,6 +191,9 @@ func Test_NkeyResolverAddsSigningKeyUser(t *testing.T) {
 	ts.AddUserWithSigner(t, "A", "ua", sk)
 
 	builder := NewNKeyConfigBuilder()
+	op, err := ts.Store.Read(store.JwtName("O"))
+	require.NoError(t, err)
+	require.NoError(t, builder.Add(op))
 
 	a, err := ts.Store.Read(store.Accounts, "A", store.JwtName("A"))
 	require.NoError(t, err)
@@ -199,5 +214,5 @@ func Test_NkeyResolverAddsSigningKeyUser(t *testing.T) {
 	conf = strings.ReplaceAll(conf, "\n", "")
 
 	require.Contains(t, conf, "accounts:{")
-	require.Contains(t, conf, fmt.Sprintf("accounts:{A:{users:[{nkey:%s}]}", uc.Subject))
+	require.Contains(t, conf, fmt.Sprintf("accounts:{A:{users:[{nkey:%s}]}", uc.SubjectPublicKey()))
 }

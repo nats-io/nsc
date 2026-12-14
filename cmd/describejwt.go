@@ -73,7 +73,7 @@ func (p *DescribeFile) Load(ctx ActionCtx) error {
 	if err != nil {
 		return err
 	}
-	return p.Init()
+	return p.InitWithStore(ctx.StoreCtx().Store)
 }
 
 func (p *DescribeFile) Validate(_ ActionCtx) error {

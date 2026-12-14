@@ -203,8 +203,8 @@ func (p *GenerateServerConfigParams) Validate(ctx ActionCtx) error {
 
 	if p.sysAccount != "" {
 		accSubj := ""
-		if nkeys.IsValidPublicAccountKey(p.sysAccount) {
-			accSubj = p.sysAccount
+		if store.IsPublicKey(nkeys.PrefixByteAccount, p.sysAccount) {
+			accSubj = store.CanonicalKeyID(p.sysAccount)
 		} else {
 			ac, err := ctx.StoreCtx().Store.ReadAccountClaim(p.sysAccount)
 			if err != nil {
@@ -230,7 +230,9 @@ func (p *GenerateServerConfigParams) Run(ctx ActionCtx) (store.Status, error) {
 	if err != nil {
 		return nil, err
 	}
-	p.generator.Add(op)
+	if err := p.generator.Add(op); err != nil {
+		return nil, err
+	}
 
 	names, err := GetConfig().ListAccounts()
 	if err != nil {
@@ -245,7 +247,9 @@ func (p *GenerateServerConfigParams) Run(ctx ActionCtx) (store.Status, error) {
 		if err != nil {
 			return nil, err
 		}
-		p.generator.Add(d)
+		if err := p.generator.Add(d); err != nil {
+			return nil, err
+		}
 
 		if p.nkeyConfig {
 			users, err := s.ListEntries(store.Accounts, n, store.Users)
@@ -257,7 +261,9 @@ func (p *GenerateServerConfigParams) Run(ctx ActionCtx) (store.Status, error) {
 				if err != nil {
 					return nil, err
 				}
-				p.generator.Add(d)
+				if err := p.generator.Add(d); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}

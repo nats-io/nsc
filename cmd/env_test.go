@@ -84,7 +84,7 @@ func TestAllDir(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.FileExists(t, path.Join(p, "nsc.json"))
-	assert.DirExists(t, path.Join(p, "creds"))
-	assert.DirExists(t, path.Join(p, "keys"))
-	assert.DirExists(t, path.Join(p, "O"))
+	assert.DirExists(t, path.Join(p, "keys", "creds"))
+	assert.DirExists(t, path.Join(p, "keys", "keys"))
+	assert.DirExists(t, path.Join(p, "stores", "O"))
 }

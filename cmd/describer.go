@@ -15,14 +15,36 @@ package cmd
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/dustin/go-humanize"
 	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nkeys"
+	"github.com/nats-io/nsc/v2/cmd/store"
 	"github.com/xlab/tablewriter"
 )
+
+func formatDisplayKey(k string) string {
+	id := store.CanonicalKeyID(k)
+	alg := nkeys.Algorithm(k)
+	if alg.IsPostQuantum() {
+		return fmt.Sprintf("%s (%s)", id, alg.String())
+	}
+	return id
+}
+
+func formatDisplayKeys(keys []string) []string {
+	out := make([]string, len(keys))
+	for i, k := range keys {
+		out[i] = formatDisplayKey(k)
+	}
+	sort.Strings(out)
+	return out
+}
 
 type Describer interface {
 	Describe() string
@@ -57,8 +79,18 @@ func (a *AccountDescriber) Describe() string {
 		table.AddSeparator()
 	}
 
+	if a.PublicKey != "" && a.PrincipalID() != a.Subject {
+		table.AddRow("Principal Key", formatDisplayKey(a.PublicKey))
+		table.AddSeparator()
+	}
+
+	if a.StrictSigningKeyUsage {
+		table.AddRow("Require Signing Keys", a.StrictSigningKeyUsage)
+		table.AddSeparator()
+	}
+
 	if len(a.SigningKeys) > 0 {
-		AddListValues(table, "Signing Keys", a.SigningKeys.Keys())
+		AddListValues(table, "Signing Keys", formatDisplayKeys(a.SigningKeys.Keys()))
 		table.AddSeparator()
 	}
 
@@ -68,7 +100,7 @@ func (a *AccountDescriber) Describe() string {
 			AddListValues(table, "Allowed Accounts", a.Authorization.AllowedAccounts)
 		}
 		if a.Authorization.XKey != "" {
-			table.AddRow("Encrypt For", a.Authorization.XKey)
+			table.AddRow("Encrypt For", formatDisplayKey(a.Authorization.XKey))
 		}
 		table.AddSeparator()
 	}
@@ -355,7 +387,7 @@ func (s *ScopedSkDescriber) Describe() string {
 	buf.WriteString("\n")
 	table := tablewriter.CreateTable()
 	table.AddTitle("Scoped Signing Key - Details")
-	table.AddRow("Key", s.Key)
+	table.AddRow("Key", formatDisplayKey(s.Key))
 	table.AddRow("Role", s.Role)
 	table.AddRow("Description", s.Description)
 	AddPermissions(table, s.Template.Permissions)
@@ -418,11 +450,14 @@ func (i *ImportDescriber) Brief(table *tablewriter.Table) {
 		return
 	}
 	expiration := ""
-	ac, err := i.LoadActivation()
+	ac, unverified, err := i.loadActivationWithStatus()
 	if err != nil {
 		expiration = fmt.Sprintf("error decoding: %v", err.Error())
 	} else {
 		expiration = RenderDate(ac.Expires)
+		if unverified {
+			expiration += " (unverified)"
+		}
 	}
 
 	table.AddRow(i.Name, TitleCase(i.Type.String()), remote, local, expiration, Wide(i.Account), "No", allowTrace)
@@ -433,17 +468,34 @@ func (i *ImportDescriber) IsRemoteImport() bool {
 }
 
 func (i *ImportDescriber) LoadActivation() (*jwt.ActivationClaims, error) {
+	ac, _, err := i.loadActivationWithStatus()
+	return ac, err
+}
+
+func (i *ImportDescriber) loadActivationWithStatus() (*jwt.ActivationClaims, bool, error) {
 	var token string
 	if i.IsRemoteImport() {
 		d, err := LoadFromURL(i.Token)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		token = string(d)
 	} else {
 		token = i.Token
 	}
-	return jwt.DecodeActivationClaims(token)
+	var s *store.Store
+	if op := GetConfig().Operator; op != "" {
+		if loaded, err := GetConfig().LoadStore(op); err == nil {
+			s = loaded
+		}
+	}
+	ac, err := s.DecodeActivationClaims(token, "")
+	if err != nil && errors.Is(err, jwt.ErrIssuerKeyRequired) {
+		if uac, ok := store.UnverifiedClaims[*jwt.ActivationClaims](token); ok {
+			return uac, true, nil
+		}
+	}
+	return ac, false, err
 }
 
 func AddStandardClaimInfo(table *tablewriter.Table, claims jwt.Claims) {
@@ -476,6 +528,15 @@ func AddStandardClaimInfo(table *tablewriter.Table, claims jwt.Claims) {
 		table.AddRow("Name", cd.Name)
 	}
 	table.AddRow(label, cd.Subject)
+	algKey := cd.Subject
+	if ac, ok := claims.(*jwt.AccountClaims); ok {
+		if ppk := ac.PrincipalPublicKey(); ppk != "" {
+			algKey = ppk
+		}
+	}
+	if alg := nkeys.Algorithm(algKey); alg != nkeys.AlgUnknown {
+		table.AddRow("Algorithm", alg.String())
+	}
 	table.AddRow("Issuer ID", cd.Issuer)
 	if issuer != "" {
 		table.AddRow("Issuer Account", issuer)
@@ -640,7 +701,7 @@ func (o *OperatorDescriber) Describe() string {
 
 	if len(o.SigningKeys) > 0 {
 		table.AddSeparator()
-		AddListValues(table, "Signing Keys", o.SigningKeys)
+		AddListValues(table, "Signing Keys", formatDisplayKeys(o.SigningKeys))
 	}
 
 	return table.Render()

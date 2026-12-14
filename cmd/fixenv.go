@@ -50,6 +50,7 @@ type FixCmd struct {
 type OT struct {
 	OC         jwt.OperatorClaims
 	Jwts       map[string]string
+	Paths      map[string]string
 	Accounts   map[string]*jwt.AccountClaims
 	ActToUsers map[string]jwt.StringList
 }
@@ -57,6 +58,7 @@ type OT struct {
 func NewOT() *OT {
 	var ot OT
 	ot.Jwts = make(map[string]string)
+	ot.Paths = make(map[string]string)
 	ot.Accounts = make(map[string]*jwt.AccountClaims)
 	ot.ActToUsers = make(map[string]jwt.StringList)
 	return &ot
@@ -246,7 +248,7 @@ func (p *FixCmd) Regenerate(rr *store.Report) error {
 		}
 
 		if err := s.StoreRaw([]byte(ot.Jwts[ot.OC.Subject])); err != nil {
-			or.AddError("error storing: %v", err)
+			or.AddError("error storing %#q: %v", ot.Paths[ot.OC.Subject], err)
 			continue
 		}
 		p.operators++
@@ -271,14 +273,30 @@ func (p *FixCmd) Regenerate(rr *store.Report) error {
 
 			atok := ot.Jwts[ak]
 			if err := s.StoreRaw([]byte(atok)); err != nil {
-				ar.AddError("error storing: %v", err)
+				ar.AddError("error storing %#q: %v", ot.Paths[ak], err)
 				continue
 			}
 			ar.AddOK("stored account")
 			p.accounts++
 
-			akeys := []string{ac.Subject}
-			akeys = append(akeys, ac.SigningKeys.Keys()...)
+			akeys := []string{}
+			seenAccKeys := make(map[string]struct{})
+			addAccKey := func(k string) {
+				id := store.CanonicalKeyID(k)
+				if id == "" {
+					return
+				}
+				if _, dup := seenAccKeys[id]; dup {
+					return
+				}
+				seenAccKeys[id] = struct{}{}
+				akeys = append(akeys, id)
+			}
+			addAccKey(ac.Subject)
+			addAccKey(ac.PrincipalID())
+			for _, sk := range ac.SigningKeys.Keys() {
+				addAccKey(sk)
+			}
 
 			for _, k := range akeys {
 				kp := p.kp(k)
@@ -306,16 +324,29 @@ func (p *FixCmd) Regenerate(rr *store.Report) error {
 				}
 			}
 
+			// user name to the file it was stored from
+			stored := map[string]string{}
 			for _, uk := range ot.ActToUsers[ac.Subject] {
 				utok := ot.Jwts[uk]
-				uc, _ := jwt.DecodeUserClaims(utok)
+				uc, uerr := p.decodeUserJwtToken(utok)
+				if uerr != nil || uc == nil {
+					ar.AddError("error decoding user %s %#q: %v", uk, ot.Paths[uk], uerr)
+					continue
+				}
+				// two users with the same name: neither replaces the other,
+				// the user decides which to keep
+				if from, ok := stored[uc.Name]; ok {
+					ar.AddWarning("duplicate user %q in account %q ignored: %#q, kept %#q", uc.Name, ac.Name, ot.Paths[uk], from)
+					continue
+				}
 
 				ur := store.NewReport(store.OK, "user %s [%s]", uc.Name, uk)
 				ar.Add(ur)
 				if err := s.StoreRaw([]byte(utok)); err != nil {
-					ur.AddError("error storing user: %v", err)
+					ur.AddError("error storing user %#q: %v", ot.Paths[uk], err)
 					continue
 				}
+				stored[uc.Name] = ot.Paths[uk]
 				p.users++
 
 				ukp := p.kp(uk)
@@ -347,14 +378,63 @@ func (p *FixCmd) Regenerate(rr *store.Report) error {
 }
 
 func (p *FixCmd) kp(k string) *nkeys.KeyPair {
-	if p.Keys[k] != "" {
-		kp, err := nkeys.FromSeed([]byte(p.Keys[k]))
+	seed := p.Keys[k]
+	if seed == "" {
+		seed = p.Keys[store.CanonicalKeyID(k)]
+	}
+	if seed != "" {
+		kp, err := nkeys.FromSeed([]byte(seed))
 		if err != nil {
 			return nil
 		}
 		return &kp
 	}
 	return nil
+}
+
+func (p *FixCmd) resolveIssuerKey(issuerID string) (string, bool) {
+	if nkeys.IsValidPublicKey(issuerID) {
+		return issuerID, true
+	}
+	for _, ot := range p.Operators {
+		if pub, ok := ot.OC.ResolveKey(issuerID); ok {
+			return pub, true
+		}
+		for _, ac := range ot.Accounts {
+			if ac == nil {
+				continue
+			}
+			if pub, ok := ac.ResolveKey(issuerID); ok {
+				return pub, true
+			}
+		}
+	}
+	if kp := p.kp(issuerID); kp != nil {
+		if pub, err := (*kp).PublicKey(); err == nil && pub != "" {
+			return pub, true
+		}
+	}
+	return "", false
+}
+
+func (p *FixCmd) decodeClaimToken(tok string) (jwt.Claims, error) {
+	ut, err := jwt.ParseUnverified(tok)
+	if err != nil {
+		return nil, err
+	}
+	return store.VerifyToken(ut, p.resolveIssuerKey)
+}
+
+func (p *FixCmd) decodeUserJwtToken(tok string) (*jwt.UserClaims, error) {
+	claims, err := p.decodeClaimToken(tok)
+	if err != nil {
+		return nil, err
+	}
+	uc, ok := claims.(*jwt.UserClaims)
+	if !ok {
+		return nil, errors.New("not user claim")
+	}
+	return uc, nil
 }
 
 func (p *FixCmd) LoadNKeys(ctx ActionCtx) (*store.Report, error) {
@@ -422,11 +502,13 @@ func (p *FixCmd) LoadOperators(ctx ActionCtx) (*store.Report, error) {
 						p.Operators[oc.Subject] = ot
 						ot.OC = *oc
 						ot.Jwts[oc.Subject] = tok
+						ot.Paths[oc.Subject] = src
 						p.KeyToPrincipalKey[ot.OC.Subject] = ot.OC.Subject
 						or.AddOK("loaded from %s", src)
 					} else if oc.IssuedAt > ot.OC.IssuedAt {
 						ot.OC = *oc
 						ot.Jwts[oc.Subject] = tok
+						ot.Paths[oc.Subject] = src
 						or.AddOK("updated from %s", src)
 					} else {
 						or.AddOK("ignoring older config %s", src)
@@ -434,6 +516,7 @@ func (p *FixCmd) LoadOperators(ctx ActionCtx) (*store.Report, error) {
 					}
 					for _, sk := range ot.OC.SigningKeys {
 						p.KeyToPrincipalKey[sk] = ot.OC.Subject
+						p.KeyToPrincipalKey[store.CanonicalKeyID(sk)] = ot.OC.Subject
 					}
 				}
 			}
@@ -482,18 +565,27 @@ func (p *FixCmd) LoadAccounts(ctx ActionCtx) (*store.Report, error) {
 					if oac == nil {
 						ot.Accounts[ac.Subject] = ac
 						ot.Jwts[ac.Subject] = tok
+						ot.Paths[ac.Subject] = src
 						p.KeyToPrincipalKey[ac.Subject] = ac.Subject
 						ar.AddOK("loaded from %s", src)
 					} else if ac.IssuedAt > oac.IssuedAt {
 						ot.Accounts[ac.Subject] = ac
 						ot.Jwts[ac.Subject] = tok
+						ot.Paths[ac.Subject] = src
 						ar.AddOK("updated from %s", src)
 					} else {
 						ar.AddOK("ignoring older config %s", src)
 						return nil
 					}
+					if pid := ac.PrincipalID(); pid != "" {
+						p.KeyToPrincipalKey[pid] = ac.Subject
+					}
+					if ppk := ac.PrincipalPublicKey(); ppk != "" {
+						p.KeyToPrincipalKey[ppk] = ac.Subject
+					}
 					for sk := range ac.SigningKeys {
 						p.KeyToPrincipalKey[sk] = ac.Subject
+						p.KeyToPrincipalKey[store.CanonicalKeyID(sk)] = ac.Subject
 					}
 				}
 			}
@@ -565,14 +657,16 @@ func (p *FixCmd) loadUser(uc *jwt.UserClaims, tok string, src string) *store.Rep
 
 				var ouc *jwt.UserClaims
 				if ot.Jwts[uc.Subject] != "" {
-					ouc, _ = jwt.DecodeUserClaims(ot.Jwts[uc.Subject])
+					ouc, _ = p.decodeUserJwtToken(ot.Jwts[uc.Subject])
 				}
 				if ouc == nil {
 					ot.Jwts[uc.Subject] = tok
+					ot.Paths[uc.Subject] = src
 					p.KeyToPrincipalKey[uc.Subject] = uc.Subject
 					r.AddOK("loaded from %s", src)
 				} else if uc.IssuedAt > ouc.IssuedAt {
 					ot.Jwts[uc.Subject] = tok
+					ot.Paths[uc.Subject] = src
 					r.AddOK("updated from %s", src)
 				} else {
 					r.AddOK("ignoring older config %s", src)
@@ -643,7 +737,11 @@ func (p *FixCmd) loadJwt(fp string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("error %#q: %v", fp, err)
 	}
-	return jwt.ParseDecoratedJWT(d)
+	tok, err := jwt.ParseDecoratedJWT(d)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(tok), nil
 }
 
 func (p *FixCmd) ReadOperatorJwt(fp string) (*jwt.OperatorClaims, string, error) {
@@ -651,15 +749,22 @@ func (p *FixCmd) ReadOperatorJwt(fp string) (*jwt.OperatorClaims, string, error)
 	if err != nil {
 		return nil, "", err
 	}
-	gc, err := jwt.DecodeGeneric(tok)
+	ut, err := jwt.ParseUnverified(tok)
 	if err != nil {
 		return nil, "", err
 	}
-	if gc.ClaimType() != jwt.OperatorClaim {
+	if ut.Type() != jwt.OperatorClaim {
 		return nil, "", nil
 	}
-	oc, err := jwt.DecodeOperatorClaims(tok)
-	return oc, tok, err
+	claims, err := p.decodeClaimToken(tok)
+	if err != nil {
+		return nil, "", err
+	}
+	oc, ok := claims.(*jwt.OperatorClaims)
+	if !ok {
+		return nil, "", nil
+	}
+	return oc, tok, nil
 }
 
 func (p *FixCmd) ReadAccountJwt(fp string) (*jwt.AccountClaims, string, error) {
@@ -667,17 +772,20 @@ func (p *FixCmd) ReadAccountJwt(fp string) (*jwt.AccountClaims, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	gc, err := jwt.DecodeGeneric(tok)
+	ut, err := jwt.ParseUnverified(tok)
 	if err != nil {
 		return nil, "", err
 	}
-	if gc.ClaimType() != jwt.AccountClaim {
+	if ut.Type() != jwt.AccountClaim {
 		return nil, "", nil
 	}
-
-	ac, err := jwt.DecodeAccountClaims(tok)
+	claims, err := p.decodeClaimToken(tok)
 	if err != nil {
 		return nil, "", err
+	}
+	ac, ok := claims.(*jwt.AccountClaims)
+	if !ok {
+		return nil, "", nil
 	}
 	return ac, tok, nil
 }
@@ -687,14 +795,14 @@ func (p *FixCmd) ReadUserJwt(fp string) (*jwt.UserClaims, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	gc, err := jwt.DecodeGeneric(tok)
+	ut, err := jwt.ParseUnverified(tok)
 	if err != nil {
 		return nil, "", err
 	}
-	if gc.ClaimType() != jwt.UserClaim {
+	if ut.Type() != jwt.UserClaim {
 		return nil, "", nil
 	}
-	uc, err := jwt.DecodeUserClaims(tok)
+	uc, err := p.decodeUserJwtToken(tok)
 	if err != nil {
 		return nil, "", err
 	}
@@ -706,7 +814,10 @@ func (p *FixCmd) ReadGenericJwt(fp string) (*jwt.GenericClaims, error) {
 	if err != nil {
 		return nil, err
 	}
-	return jwt.DecodeGeneric(tok)
+	if _, err := p.decodeClaimToken(tok); err != nil {
+		return nil, err
+	}
+	return store.GenericClaims(tok)
 }
 
 // errCurveKeySkipped is returned when a curve (xkey) seed is found under
@@ -723,24 +834,15 @@ func addNKeyErr(r *store.Report, err error) {
 	r.AddFromError(err)
 }
 
-// curveNKey returns the key pair if the contents hold a curve (xkey) seed.
-// jwt.ParseDecoratedNKey only knows operator/account/user seeds, the store
-// parses any seed. the kind is read from the seed itself, as deriving the
-// public key requires X25519
-func curveNKey(contents []byte) (nkeys.KeyPair, bool) {
-	kp, err := store.ExtractSeed(string(contents))
-	if err != nil {
-		return nil, false
-	}
-	seed, err := kp.Seed()
-	if err != nil {
-		return nil, false
-	}
-	kind, _, err := nkeys.DecodeSeed(seed)
+// isCurveSeed checks if contents hold a curve (xkey) seed and returns its
+// algorithm without invoking any X25519 cryptography (safe under strict FIPS mode).
+func isCurveSeed(contents []byte) (string, nkeys.Alg, bool) {
+	raw := store.ExtractSeedText(string(contents))
+	kind, alg, _, err := nkeys.DecodeSeedWithAlg([]byte(raw))
 	if err != nil || kind != nkeys.PrefixByteCurve {
-		return nil, false
+		return "", nkeys.AlgUnknown, false
 	}
-	return kp, true
+	return raw, alg, true
 }
 
 func (p *FixCmd) LoadNKey(fp string) error {
@@ -748,19 +850,20 @@ func (p *FixCmd) LoadNKey(fp string) error {
 	if err != nil {
 		return err
 	}
-	kp, err := jwt.ParseDecoratedNKey(d)
-	if err != nil {
-		xkp, ok := curveNKey(d)
-		if !ok {
-			return fmt.Errorf("error parsing nkey %#q: %v", fp, err)
-		}
-		if fips.Enforced() {
+	var kp nkeys.KeyPair
+	if rawSeed, alg, ok := isCurveSeed(d); ok {
+		if alg == nkeys.AlgX25519 && fips.Enforced() {
 			return fmt.Errorf("skipping nkey %#q: %w", fp, errCurveKeySkipped)
 		}
-		kp = xkp
+		kp, err = nkeys.FromSeed([]byte(rawSeed))
+	} else {
+		kp, err = jwt.ParseDecoratedNKey(d)
+	}
+	if err != nil {
+		return fmt.Errorf("error parsing nkey %#q: %v", fp, err)
 	}
 
-	pk, err := kp.PublicKey()
+	id, err := kp.ID()
 	if err != nil {
 		return fmt.Errorf("error reading public key %#q: %v", fp, err)
 	}
@@ -768,6 +871,6 @@ func (p *FixCmd) LoadNKey(fp string) error {
 	if err != nil {
 		return fmt.Errorf("error reading seed %#q: %v", fp, err)
 	}
-	p.Keys[pk] = string(sk)
+	p.Keys[id] = string(sk)
 	return nil
 }

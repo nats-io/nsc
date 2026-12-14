@@ -235,9 +235,9 @@ func (p *ExpirationsParams) Run(ctx ActionCtx) (store.Status, error) {
 			if err != nil {
 				return nil, err
 			}
-			uc2, err := jwt.DecodeUserClaims(token)
-			if err != nil {
-				return nil, err
+			uc2, ok := store.UnverifiedClaims[*jwt.UserClaims](token)
+			if !ok {
+				return nil, fmt.Errorf("%s is not a user jwt", fp)
 			}
 			r = &ExpirationReport{
 				Resource:       fp,

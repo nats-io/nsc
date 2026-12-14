@@ -34,8 +34,8 @@ func (p *AccountContextParams) BindFlags(cmd *cobra.Command) {
 func (p *AccountContextParams) SetDefaults(ctx ActionCtx) error {
 	config := GetConfig()
 	if p.Name != "" {
-		// if the name is a public account key, resolve it to the account name
-		if nkeys.IsValidPublicAccountKey(p.Name) {
+		// if the name is a public account key or canonical ID, resolve it to the account name
+		if store.IsPublicKey(nkeys.PrefixByteAccount, p.Name) {
 			resolved, err := p.resolveAccountByKey(ctx, p.Name)
 			if err != nil {
 				return err
@@ -85,12 +85,13 @@ func (p *AccountContextParams) resolveAccountByKey(ctx ActionCtx, key string) (s
 	if err != nil {
 		return "", err
 	}
+	target := store.CanonicalKeyID(key)
 	for _, name := range accounts {
 		ac, err := s.ReadAccountClaim(name)
 		if err != nil {
 			continue
 		}
-		if ac.Subject == key {
+		if ac.Subject == target || ac.PrincipalID() == target {
 			return name, nil
 		}
 	}
@@ -103,6 +104,9 @@ func (p *AccountContextParams) setAccount(ctx ActionCtx, name string) error {
 		return err
 	}
 	p.Name = name
-	ctx.StoreCtx().Account.PublicKey = ac.Subject
+	ctx.StoreCtx().Account.Name = name
+	if ac != nil {
+		ctx.StoreCtx().Account.PublicKey = ac.Subject
+	}
 	return nil
 }

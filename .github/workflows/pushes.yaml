@@ -114,7 +114,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        go: [ "1.26" ]
+        go: [ "stable" ]
 
     steps:
       - name: Checkout
@@ -137,7 +137,7 @@ jobs:
 
       - name: Run tests under FIPS (with coverage)
         env:
-          GOFIPS140: v1.0.0
+          GOFIPS140: latest
           GODEBUG: fips140=only
         run: go test -mod=vendor -v -failfast -coverpkg=./... -coverprofile=./coverage.out ./...
 

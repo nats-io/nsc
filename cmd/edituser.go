@@ -209,12 +209,19 @@ func (p *EditUserParams) Validate(ctx ActionCtx) error {
 		return err
 	}
 
-	if ac, err := ctx.StoreCtx().Store.ReadAccountClaim(p.AccountContextParams.Name); err != nil {
+	ac, err := ctx.StoreCtx().Store.ReadAccountClaim(p.AccountContextParams.Name)
+	if err != nil {
 		return err
-	} else if ac.Limits.DisallowBearer && p.bearer {
+	}
+	if ac.Limits.DisallowBearer && p.bearer {
 		return fmt.Errorf("account disallows bearer token")
 	}
-	return nil
+	oc, err := ctx.StoreCtx().Store.ReadOperatorClaim()
+	if err != nil {
+		return err
+	}
+	strict := oc.StrictSigningKeyUsage || ac.StrictSigningKeyUsage
+	return checkAccountSigner(p.signerKP, ac, strict, p.AccountContextParams.Name, "users")
 }
 
 func (p *EditUserParams) Run(ctx ActionCtx) (store.Status, error) {
@@ -240,14 +247,16 @@ func (p *EditUserParams) Run(ctx ActionCtx) (store.Status, error) {
 		return nil, err
 	}
 
-	// extract the signer public key
-	pk, err := p.signerKP.PublicKey()
+	// extract the signer canonical ID
+	pk, err := p.signerKP.ID()
 	if err != nil {
 		return nil, err
 	}
 	// signer doesn't match - so we set IssuerAccount to the account
 	if pk != ac.Subject {
 		p.claim.IssuerAccount = ac.Subject
+	} else {
+		p.claim.IssuerAccount = ""
 	}
 
 	if err := checkUserForScope(ctx, p.AccountContextParams.Name, p.signerKP, p.claim); err != nil {
@@ -269,9 +278,7 @@ func (p *EditUserParams) Run(ctx ActionCtx) (store.Status, error) {
 	}
 	if err != nil {
 		r.AddFromError(err)
-	}
-	if rs != nil {
-		r.Add(rs)
+		return r, err
 	}
 	ks := ctx.StoreCtx().KeyStore
 	if ks.HasPrivateKey(p.claim.Subject) {
@@ -295,6 +302,7 @@ func (p *EditUserParams) Run(ctx ActionCtx) (store.Status, error) {
 	}
 	if r.HasNoErrors() {
 		r.AddOK("edited user %q", p.name)
+		warnIfSigningWithRootKey(ctx, r, p.signerKP, p.AccountContextParams.Name)
 	}
 	return r, nil
 }

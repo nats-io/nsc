@@ -14,10 +14,13 @@
 package cmd
 
 import (
-	cli "github.com/nats-io/cliprompts/v2"
-	"github.com/stretchr/testify/require"
 	"net/url"
+	"path/filepath"
 	"testing"
+
+	cli "github.com/nats-io/cliprompts/v2"
+	"github.com/nats-io/nkeys"
+	"github.com/stretchr/testify/require"
 )
 
 func Test_InitLocal(t *testing.T) {
@@ -177,7 +180,8 @@ func Test_InitWellKnownV1Operator(t *testing.T) {
 	ts := NewTestStore(t, "X")
 	defer ts.Done(t)
 
-	_, _, okp := CreateOperatorKey(t)
+	okp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
+	require.NoError(t, err)
 	// run a jwt account server
 	as, _ := RunTestAccountServerWithOperatorKP(t, okp, TasOpts{Vers: 1})
 	defer as.Close()
@@ -296,4 +300,58 @@ func Test_InitDuplicate(t *testing.T) {
 	_, err = ExecuteCmd(createInitCmd(), []string{"--url", u, "--name", "A"}...)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "an account named \"A\" already exists")
+}
+
+func Test_InitHonorsDataDir(t *testing.T) {
+	ts := NewTestStore(t, "X")
+	defer ts.Done(t)
+
+	// the real init command is built before --data-dir is parsed
+	cmd := createInitCmd()
+	dataDir := filepath.Join(ts.Dir, "elsewhere")
+	_, err := LoadOrInit(ts.ConfigDir, dataDir, ts.KeysDir)
+	require.NoError(t, err)
+
+	_, err = ExecuteCmd(cmd, "--name", "O")
+	require.NoError(t, err)
+	require.FileExists(t, filepath.Join(dataDir, "O", "O.jwt"))
+	require.NoDirExists(t, filepath.Join(ts.GetStoresRoot(), "O"))
+	require.Equal(t, dataDir, GetConfig().StoreRoot)
+}
+
+func Test_InitAllDirs(t *testing.T) {
+	ts := NewTestStore(t, "X")
+	defer ts.Done(t)
+
+	// -H: config in <dir>, stores in <dir>/stores, keystore in <dir>/keys
+	cmd := createInitCmd()
+	cfg, data, keys, err := allDirs(filepath.Join(ts.Dir, "h"))
+	require.NoError(t, err)
+	_, err = LoadOrInit(cfg, data, keys)
+	require.NoError(t, err)
+
+	_, err = ExecuteCmd(cmd, "--name", "O")
+	require.NoError(t, err)
+	h := filepath.Join(ts.Dir, "h")
+	require.FileExists(t, filepath.Join(h, "stores", "O", "O.jwt"))
+	require.FileExists(t, filepath.Join(h, "stores", "O", "accounts", "O", "O.jwt"))
+	require.FileExists(t, filepath.Join(h, "keys", "creds", "O", "O", "O.creds"))
+	require.FileExists(t, filepath.Join(h, "nsc.json"))
+	require.NoDirExists(t, filepath.Join(ts.GetStoresRoot(), "O"))
+}
+
+func Test_InitExplicitDirWins(t *testing.T) {
+	ts := NewTestStore(t, "X")
+	defer ts.Done(t)
+
+	cmd := createInitCmd()
+	dataDir := filepath.Join(ts.Dir, "elsewhere")
+	dir := filepath.Join(ts.Dir, "explicit")
+	_, err := LoadOrInit(ts.ConfigDir, dataDir, ts.KeysDir)
+	require.NoError(t, err)
+
+	_, err = ExecuteCmd(cmd, "--name", "O", "--dir", dir)
+	require.NoError(t, err)
+	require.FileExists(t, filepath.Join(dir, "O", "O.jwt"))
+	require.NoDirExists(t, filepath.Join(dataDir, "O"))
 }

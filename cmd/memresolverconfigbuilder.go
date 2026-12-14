@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/nats-io/jwt/v2"
 
@@ -27,16 +28,19 @@ import (
 )
 
 type MemResolverConfigBuilder struct {
-	operator   string
-	claims     map[string]string
-	pubToName  map[string]string
-	dir        string
-	sysAccount string
+	operator        string
+	operatorClaim   *jwt.OperatorClaims
+	claims          map[string]string
+	pendingAccounts map[string]string
+	pubToName       map[string]string
+	dir             string
+	sysAccount      string
 }
 
 func NewMemResolverConfigBuilder() *MemResolverConfigBuilder {
 	cb := MemResolverConfigBuilder{}
 	cb.claims = make(map[string]string)
+	cb.pendingAccounts = make(map[string]string)
 	cb.pubToName = make(map[string]string)
 	return &cb
 }
@@ -52,27 +56,52 @@ func (cb *MemResolverConfigBuilder) SetSystemAccount(id string) error {
 }
 
 func (cb *MemResolverConfigBuilder) Add(rawClaim []byte) error {
-	token := string(rawClaim)
-	gc, err := jwt.DecodeGeneric(token)
+	token := strings.TrimSpace(string(rawClaim))
+	ut, err := jwt.ParseUnverified(token)
 	if err != nil {
 		return err
 	}
-	switch gc.ClaimType() {
+	switch ut.Type() {
 	case jwt.OperatorClaim:
-		oc, err := jwt.DecodeOperatorClaims(token)
+		c, err := ut.Verify(nil)
 		if err != nil {
 			return err
 		}
+		oc := c.(*jwt.OperatorClaims)
 		cb.operator = token
+		cb.operatorClaim = oc
 		cb.pubToName[oc.Subject] = oc.Name
 		cb.pubToName["__OPERATOR__"] = oc.Subject
 	case jwt.AccountClaim:
-		ac, err := jwt.DecodeAccountClaims(token)
+		c, err := store.VerifyToken(ut, cb.operatorClaim.ResolveKey)
+		if cb.operatorClaim == nil && errors.Is(err, jwt.ErrIssuerKeyRequired) {
+			ac := ut.UnverifiedClaims().(*jwt.AccountClaims)
+			cb.claims[ac.Subject] = token
+			cb.pendingAccounts[ac.Subject] = token
+			cb.pubToName[ac.Subject] = ac.Name
+			return nil
+		}
 		if err != nil {
 			return err
 		}
+		ac := c.(*jwt.AccountClaims)
 		cb.claims[ac.Subject] = token
+		delete(cb.pendingAccounts, ac.Subject)
 		cb.pubToName[ac.Subject] = ac.Name
+	}
+	return nil
+}
+
+func (cb *MemResolverConfigBuilder) verifyPending() error {
+	for subj, token := range cb.pendingAccounts {
+		ut, err := jwt.ParseUnverified(token)
+		if err != nil {
+			return err
+		}
+		if _, err := store.VerifyToken(ut, cb.operatorClaim.ResolveKey); err != nil {
+			return err
+		}
+		delete(cb.pendingAccounts, subj)
 	}
 	return nil
 }
@@ -168,6 +197,12 @@ func (cb *MemResolverConfigBuilder) GenerateDir() ([]byte, error) {
 }
 
 func (cb *MemResolverConfigBuilder) Generate() ([]byte, error) {
+	if cb.operatorClaim == nil {
+		return nil, errors.New("operator is not set")
+	}
+	if err := cb.verifyPending(); err != nil {
+		return nil, err
+	}
 	if cb.dir != "" {
 		return cb.GenerateDir()
 	}

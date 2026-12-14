@@ -165,7 +165,11 @@ func (p *DeleteUserParams) Validate(ctx ActionCtx) error {
 	}
 
 	if p.revoke {
-		if err := p.SignerParams.Resolve(ctx); err != nil {
+		ac, err := s.ReadAccountClaim(p.AccountContextParams.Name)
+		if err != nil {
+			return err
+		}
+		if err := p.SignerParams.ResolveForAccount(ctx, ac, ""); err != nil {
 			return err
 		}
 	}

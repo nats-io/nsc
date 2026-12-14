@@ -104,7 +104,7 @@ func Test_ListKeysOther(t *testing.T) {
 	require.NotContains(t, stderr, fmt.Sprintf("%s %s *", "O", ts.GetOperatorPublicKey(t)))
 	require.NotContains(t, stderr, fmt.Sprintf("%s %s *", "A", ts.GetAccountPublicKey(t, "A")))
 	require.NotContains(t, stderr, fmt.Sprintf("%s %s *", "U", ts.GetUserPublicKey(t, "A", "U")))
-	require.Contains(t, stderr, fmt.Sprintf("%s %s *", "?", pk))
+	require.Contains(t, stderr, fmt.Sprintf("%s %s *", "?", store.CanonicalKeyID(pk)))
 }
 
 func Test_ListKeysFilter(t *testing.T) {
@@ -151,11 +151,12 @@ func Test_listKeysAuthorizationXKey(t *testing.T) {
 
 	xPK := ac.Authorization.XKey
 	require.NotEmpty(t, xPK)
+	xID := store.CanonicalKeyID(xPK)
 
 	out, err := ExecuteCmd(createListKeysCmd(), "-A")
 	require.NoError(t, err)
 	stdout := StripTableDecorations(out.Out)
-	require.Contains(t, stdout, xPK)
+	require.Contains(t, stdout, xID)
 
 	_, err = ExecuteCmd(createEditAuthorizationCallout(), "--rm-curve")
 	require.NoError(t, err)
@@ -163,12 +164,12 @@ func Test_listKeysAuthorizationXKey(t *testing.T) {
 	out, err = ExecuteCmd(createListKeysCmd(), "-A")
 	require.NoError(t, err)
 	stdout = StripTableDecorations(out.Out)
-	require.NotContains(t, stdout, xPK)
+	require.NotContains(t, stdout, xID)
 
 	out, err = ExecuteCmd(createListKeysCmd(), "--not-referenced")
 	require.NoError(t, err)
 	stdout = StripTableDecorations(out.Out)
-	require.Contains(t, stdout, xPK)
+	require.Contains(t, stdout, xID)
 }
 
 func Test_ListKeysJson(t *testing.T) {
@@ -365,7 +366,7 @@ func Test_ListKeysJsonNotReferenced(t *testing.T) {
 
 	require.Len(t, keys, 1)
 	require.Equal(t, "?", keys[0].Key.Name)
-	require.Equal(t, pk, keys[0].Key.Pub)
+	require.Equal(t, store.CanonicalKeyID(pk), keys[0].Key.Pub)
 }
 
 func Test_ListKeysJsonFilter(t *testing.T) {
@@ -445,4 +446,35 @@ func TestListKeysJsonWithSeeds(t *testing.T) {
 	require.Equal(t, upk, keys[2].Key.Pub)
 	require.Equal(t, "user", keys[2].ExpectedKind)
 	require.Equal(t, upkSeed, keys[2].Seed)
+}
+
+func Test_ListKeysBadKeyFile(t *testing.T) {
+	ts := NewTestStore(t, "O")
+	defer ts.Done(t)
+	ts.AddAccount(t, "A")
+
+	// the account's key file holds another key's seed
+	apk := ts.GetAccountPublicKey(t, "A")
+	ts.writeOtherSeed(t, apk)
+
+	out, err := ExecuteCmd(createListKeysCmd())
+	require.NoError(t, err)
+	require.Contains(t, StripTableDecorations(out.Out), fmt.Sprintf("%s %s BAD", "A", apk))
+}
+
+func Test_SignerSkipsBadKeyFile(t *testing.T) {
+	ts := NewTestStore(t, "O")
+	defer ts.Done(t)
+	ts.AddAccount(t, "A")
+
+	// the account's key file holds another key's seed, it can't sign
+	apk := ts.GetAccountPublicKey(t, "A")
+	ts.writeOtherSeed(t, apk)
+
+	// the bad file is not offered as a signer, rather than being used and
+	// rejected for not matching
+	_, err := ExecuteCmd(CreateAddUserCmd(), "--account", "A", "--name", "U")
+	require.ErrorContains(t, err, "unable to resolve any of the following signing keys")
+	require.ErrorContains(t, err, apk)
+	require.False(t, ts.Store.Has(store.Accounts, "A", store.Users, store.JwtName("U")))
 }

@@ -332,7 +332,7 @@ func (p *AddExportParams) Validate(ctx ActionCtx) error {
 		return errors.New("response type can only be specified in conjunction with service")
 	}
 
-	if err = p.SignerParams.Resolve(ctx); err != nil {
+	if err = p.SignerParams.ResolveForAccount(ctx, p.claim, ""); err != nil {
 		return err
 	}
 

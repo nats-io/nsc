@@ -472,13 +472,15 @@ func TestMigrate_OldKeyStore(t *testing.T) {
 	actName := "myact"
 	userName := "myuser"
 
-	_, upk, ukp := CreateUserKey(t)
+	_, _, ukp := CreateUserKey(t)
+	uid, err := ukp.ID()
+	require.NoError(t, err)
 	useed, err := ukp.Seed()
 	require.NoError(t, err)
 
 	opDir := filepath.Join(keysDir, opName)
 	require.NoError(t, MaybeMakeDir(opDir))
-	require.NoError(t, os.WriteFile(filepath.Join(opDir, upk+".nk"), useed, 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(opDir, uid+".nk"), useed, 0600))
 
 	credsDir := filepath.Join(opDir, "accounts", actName, "users")
 	require.NoError(t, MaybeMakeDir(credsDir))
@@ -498,10 +500,10 @@ func TestMigrate_OldKeyStore(t *testing.T) {
 	require.DirExists(t, filepath.Join(keysDir, KeysDir))
 	require.DirExists(t, filepath.Join(keysDir, CredsDir))
 
-	// the key is now under keys/<kind>/<shard>/<pk>.nk
-	kind := upk[0:1]
-	shard := upk[1:3]
-	migratedKey := filepath.Join(keysDir, KeysDir, kind, shard, upk+".nk")
+	// the key is now under keys/<kind>/<shard>/<id>.nk
+	kind := uid[0:1]
+	shard := uid[1:3]
+	migratedKey := filepath.Join(keysDir, KeysDir, kind, shard, uid+".nk")
 	require.FileExists(t, migratedKey)
 	gotSeed, err := os.ReadFile(migratedKey)
 	require.NoError(t, err)
@@ -585,18 +587,22 @@ func TestAllKeys(t *testing.T) {
 	}()
 
 	ks := NewKeyStore(t.Name())
-	_, opk, okp := CreateOperatorKey(t)
-	_, err := ks.Store(okp)
+	_, _, okp := CreateOperatorKey(t)
+	oid, err := okp.ID()
+	require.NoError(t, err)
+	_, err = ks.Store(okp)
 	require.NoError(t, err)
 
-	_, apk, akp := CreateAccountKey(t)
+	_, _, akp := CreateAccountKey(t)
+	aid, err := akp.ID()
+	require.NoError(t, err)
 	_, err = ks.Store(akp)
 	require.NoError(t, err)
 
 	keys, err := ks.AllKeys()
 	require.NoError(t, err)
-	require.Contains(t, keys, opk)
-	require.Contains(t, keys, apk)
+	require.Contains(t, keys, oid)
+	require.Contains(t, keys, aid)
 }
 
 func CreateCurveKey(t *testing.T) (seed []byte, pub string, kp nkeys.KeyPair) {
@@ -612,13 +618,16 @@ func TestXKey_StoreAndRead(t *testing.T) {
 
 	ks := NewKeyStore(t.Name())
 	seed, xpk, xkp := CreateCurveKey(t)
+	xid, err := xkp.ID()
+	require.NoError(t, err)
 	require.Equal(t, "SX", string(seed[:2]))
 
 	fp, err := ks.Store(xkp)
 	require.NoError(t, err)
-	// curve keys are sharded under X like any other key kind
-	require.Equal(t, filepath.Join(dir, KeysDir, "X", xpk[1:3], xpk+NKeyExtension), fp)
+	// curve keys are sharded under X by canonical ID like any other key kind
+	require.Equal(t, filepath.Join(dir, KeysDir, "X", xid[1:3], xid+NKeyExtension), fp)
 	require.Equal(t, fp, ks.GetKeyPath(xpk))
+	require.Equal(t, fp, ks.GetKeyPath(xid))
 	d, err := os.ReadFile(fp)
 	require.NoError(t, err)
 	require.Equal(t, string(seed), string(d))
@@ -680,18 +689,22 @@ func TestXKey_AllKeys(t *testing.T) {
 	defer func() { KeyStorePath = old }()
 
 	ks := NewKeyStore(t.Name())
-	_, apk, akp := CreateAccountKey(t)
-	_, err := ks.Store(akp)
+	_, _, akp := CreateAccountKey(t)
+	aid, err := akp.ID()
 	require.NoError(t, err)
-	_, xpk, xkp := CreateCurveKey(t)
+	_, err = ks.Store(akp)
+	require.NoError(t, err)
+	_, _, xkp := CreateCurveKey(t)
+	xid, err := xkp.ID()
+	require.NoError(t, err)
 	_, err = ks.Store(xkp)
 	require.NoError(t, err)
 
 	keys, err := ks.AllKeys()
 	require.NoError(t, err)
 	require.Len(t, keys, 2)
-	require.Contains(t, keys, apk)
-	require.Contains(t, keys, xpk)
+	require.Contains(t, keys, aid)
+	require.Contains(t, keys, xid)
 }
 
 func TestXKey_MatchAndType(t *testing.T) {

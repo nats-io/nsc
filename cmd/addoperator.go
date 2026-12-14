@@ -17,7 +17,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 
 	cli "github.com/nats-io/cliprompts/v2"
 	"github.com/nats-io/jwt/v2"
@@ -49,6 +48,7 @@ func createAddOperatorCmd() *cobra.Command {
 	cmd.Flags().BoolVarP(&params.genSk, "generate-signing-key", "", false, "generate a signing key with the operator")
 	cmd.Flags().BoolVarP(&params.sysAcc, "sys", "s", false, "generate system account with the operator (if specified will be signed with signing key)")
 	cmd.Flags().BoolVarP(&params.force, "force", "", false, "on import, overwrite existing when already present")
+	cmd.Flags().StringVar(&params.algStr, "alg", "", signingAlgUsage)
 	params.TimeParams.BindFlags(cmd)
 
 	return cmd
@@ -78,6 +78,7 @@ type AddOperatorParams struct {
 	force    bool
 	genSk    bool
 	keyPath  string
+	algStr   string
 }
 
 func (p *AddOperatorParams) SetDefaults(ctx ActionCtx) error {
@@ -250,21 +251,24 @@ func (p *AddOperatorParams) Validate(ctx ActionCtx) error {
 		ctx.CurrentCmd().SilenceUsage = false
 		return fmt.Errorf("operator name is required")
 	}
-	if strings.ContainsAny(p.name, "/\\") {
+	if err := store.ValidName(p.name); err != nil {
 		ctx.CurrentCmd().SilenceUsage = false
-		return fmt.Errorf("name cannot contain '/' or '\\'")
+		return err
 	}
 
 	if err = p.TimeParams.Validate(); err != nil {
 		return err
 	}
 
+	alg, err := parseSigningAlg(p.algStr, nkeys.AlgMLDSA44)
+	if err != nil {
+		return err
+	}
+
 	if p.generate {
-		p.signerKP, err = nkeys.CreateOperator()
+		// stored by Run, so a refused operator leaves no key behind
+		p.signerKP, err = nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, alg)
 		if err != nil {
-			return err
-		}
-		if p.keyPath, err = ctx.StoreCtx().KeyStore.Store(p.signerKP); err != nil {
 			return err
 		}
 	} else {
@@ -296,7 +300,25 @@ func (p *AddOperatorParams) Run(ctx ActionCtx) (store.Status, error) {
 	operator := &store.NamedKey{Name: p.name, KP: p.signerKP}
 	s, err := GetConfig().LoadStore(p.name)
 	if s == nil {
-		s, err = store.CreateStore(p.name, GetConfig().StoreRoot, operator)
+		// the key is stored first, and removed again if the operator can't be
+		// created, so a failure leaves neither an operator without its key nor
+		// a key without its operator
+		ks := store.NewKeyStore(p.name)
+		generated := p.generate && p.token == ""
+		if generated {
+			if p.keyPath, err = ks.Store(p.signerKP); err != nil {
+				return r, err
+			}
+		}
+		if s, err = store.CreateStore(p.name, GetConfig().StoreRoot, operator); err != nil && generated {
+			pk, perr := p.signerKP.ID()
+			if perr == nil {
+				perr = ks.Remove(pk)
+			}
+			if perr != nil {
+				err = fmt.Errorf("%w - the generated key %s couldn't be removed from the keystore: %v", err, pk, perr)
+			}
+		}
 	} else if !p.force {
 		err = fmt.Errorf("operator named %s exists already", p.name)
 		r.AddError("%v please inspect and use --force to overwrite", err)
@@ -313,12 +335,6 @@ func (p *AddOperatorParams) Run(ctx ActionCtx) (store.Status, error) {
 		ctx, err := s.GetContext()
 		if err != nil {
 			return nil, err
-		}
-		if p.generate {
-			p.keyPath, err = ctx.KeyStore.Store(p.signerKP)
-			if err != nil {
-				return nil, err
-			}
 		}
 		oc, err := ctx.Store.ReadOperatorClaim()
 		if err != nil {
@@ -338,7 +354,7 @@ func (p *AddOperatorParams) Run(ctx ActionCtx) (store.Status, error) {
 		}
 		sysAccSigner := p.signerKP
 		if p.genSk {
-			sysAccSigner, err = nkeys.CreateOperator()
+			sysAccSigner, err = nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, p.signerKP.Algorithm())
 			if err != nil {
 				return nil, err
 			}
@@ -355,7 +371,7 @@ func (p *AddOperatorParams) Run(ctx ActionCtx) (store.Status, error) {
 			if sAcc, sUsr, err = createSystemAccount(ctx, sysAccSigner); err != nil {
 				return nil, err
 			}
-			oc.SystemAccount = sAcc.PubKey
+			oc.SystemAccount = store.CanonicalKeyID(sAcc.PubKey)
 		}
 
 		p.token, err = oc.Encode(p.signerKP)
@@ -390,8 +406,8 @@ func (p *AddOperatorParams) Run(ctx ActionCtx) (store.Status, error) {
 	}
 
 	if p.generate && p.signerKP != nil {
-		pk, _ := p.signerKP.PublicKey()
-		r.AddOK("generated and stored operator key %q", pk)
+		id, _ := p.signerKP.ID()
+		r.AddOK("generated and stored operator key %q", id)
 	}
 	// not in an action ctx - storing on self-created store
 	rs, err := s.StoreClaim([]byte(p.token))
@@ -407,14 +423,21 @@ func (p *AddOperatorParams) Run(ctx ActionCtx) (store.Status, error) {
 			verb = "imported"
 		}
 		r.AddOK("%s operator %q", verb, p.name)
-		r.AddOK("When running your own nats-server, make sure they run at least version 2.2.0")
+		if p.signerKP != nil && p.signerKP.Algorithm().IsPostQuantum() {
+			r.AddOK("When running your own nats-server with post-quantum keys, make sure they support ML-DSA")
+		} else {
+			r.AddOK("When running your own nats-server, make sure they run at least version 2.2.0")
+		}
 		if sAcc != nil && sUsr != nil {
 			if skPub != "" {
-				r.AddOK("created operator signing key: %s", skPub)
+				r.AddOK("created operator signing key: %s", store.CanonicalKeyID(skPub))
 			}
-			r.AddOK("created system_account: name:SYS id:%s", sAcc.PubKey)
-			r.AddOK("created system account user: name:sys id:%s", sUsr.PubKey)
+			r.AddOK("created system_account: name:SYS id:%s", store.CanonicalKeyID(sAcc.PubKey))
+			r.AddOK("created system account user: name:sys id:%s", store.CanonicalKeyID(sUsr.PubKey))
 			r.AddOK("system account user creds file stored in %#q", AbbrevHomePaths(sUsr.CredsPath))
+		}
+		if p.jwtPath == "" && !p.genSk {
+			r.AddWarning("operator %q has no signing keys; best practice is to generate a signing key (`nsc edit operator --sk generate --require-signing-keys`) and keep the operator root key offline", p.name)
 		}
 	}
 	return r, err

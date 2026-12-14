@@ -14,8 +14,9 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
-	"os"
+	"slices"
 	"strings"
 
 	"github.com/nats-io/jwt/v2"
@@ -28,9 +29,19 @@ import (
 // SignerParams is shared UI for a signer (-K flag). The key
 // for a signer is never generated and must be provided
 type SignerParams struct {
-	kind     []nkeys.PrefixByte
-	signerKP nkeys.KeyPair
-	prompt   string
+	kind                          []nkeys.PrefixByte
+	signerKP                      nkeys.KeyPair
+	prompt                        string
+	allowOperatorRootInStrictMode bool
+	requirePostQuantum            bool
+}
+
+func (p *SignerParams) SetAllowOperatorRootInStrictMode(allow bool) {
+	p.allowOperatorRootInStrictMode = allow
+}
+
+func (p *SignerParams) SetRequirePostQuantum(req bool) {
+	p.requirePostQuantum = req
 }
 
 func (p *SignerParams) SetDefaults(kind nkeys.PrefixByte, allowManaged bool, ctx ActionCtx) {
@@ -48,14 +59,13 @@ func (p *SignerParams) SelectFromSigners(ctx ActionCtx, signers []string) error 
 	// build a list of the signing keys
 	// allow selecting a key from the ones we have
 	var notFound []string
-	var keys []string
+	var keys []nkeys.KeyPair
 	var choices []string
 
+	ks := ctx.StoreCtx().KeyStore
 	for _, s := range signers {
-		fp := ctx.StoreCtx().KeyStore.GetKeyPath(s)
-		_, err := os.Stat(fp)
-		if err == nil {
-			keys = append(keys, fp)
+		if kp, err := ks.GetKeyPair(s); kp != nil && err == nil {
+			keys = append(keys, kp)
 			choices = append(choices, s)
 		} else {
 			notFound = append(notFound, s)
@@ -63,17 +73,16 @@ func (p *SignerParams) SelectFromSigners(ctx ActionCtx, signers []string) error 
 	}
 	// if we have more than one key, we prompt
 	if len(keys) == 1 && len(notFound) == 0 {
-		var err error
-		p.signerKP, err = ctx.StoreCtx().ResolveKey(keys[0], p.kind...)
-		if err != nil {
-			return err
-		}
+		return p.setSigner(keys[0])
 	} else {
 		// maybe add an option for asking for one we don't have
 		idx := -1
 		if len(notFound) > 0 {
 			idx = len(choices)
 			choices = append(choices, "Other...")
+		}
+		if len(choices) == 0 {
+			return fmt.Errorf("no signing keys available")
 		}
 		// pick a key
 		if p.prompt == "" {
@@ -99,11 +108,20 @@ func (p *SignerParams) SelectFromSigners(ctx ActionCtx, signers []string) error 
 			return err
 		} else {
 			// they picked one
-			p.signerKP, err = ctx.StoreCtx().ResolveKey(keys[choice], p.kind...)
-			return err
+			return p.setSigner(keys[choice])
 		}
 	}
+}
 
+// setSigner makes kp the signer if it is one of the kinds that can sign, or
+// any key when no kinds are set. A rejected key leaves the signer unset.
+func (p *SignerParams) setSigner(kp nkeys.KeyPair) error {
+	if len(p.kind) > 0 && !slices.ContainsFunc(p.kind, func(kind nkeys.PrefixByte) bool {
+		return store.KeyPairTypeOk(kind, kp)
+	}) {
+		return fmt.Errorf("unexpected resolved keytype type")
+	}
+	p.signerKP = kp
 	return nil
 }
 
@@ -148,7 +166,7 @@ func (p *SignerParams) getSigners(ctx ActionCtx) ([]string, error) {
 			if err != nil {
 				return nil, err
 			}
-			if oc.StrictSigningKeyUsage {
+			if oc.StrictSigningKeyUsage && !p.allowOperatorRootInStrictMode {
 				if len(sgnrs) > 1 {
 					sgnrs = sgnrs[1:]
 				} else {
@@ -157,16 +175,25 @@ func (p *SignerParams) getSigners(ctx ActionCtx) ([]string, error) {
 			}
 			signers = append(signers, sgnrs...)
 		case nkeys.PrefixByteAccount:
-			KeyPathFlag = ks.GetKeyPath(sctx.Account.PublicKey)
+			accKeyForPath := sctx.Account.PublicKey
+			accStrict := false
+			if sctx.Account.Name != "" {
+				if ac, err := sctx.Store.ReadAccountClaim(sctx.Account.Name); err == nil && ac != nil {
+					if pid := ac.PrincipalID(); pid != "" {
+						accKeyForPath = pid
+					}
+					accStrict = ac.StrictSigningKeyUsage
+				}
+			}
+			KeyPathFlag = ks.GetKeyPath(accKeyForPath)
 			sgnrs, err := ctx.StoreCtx().GetAccountKeys(sctx.Account.Name)
 			if err != nil {
 				return nil, err
 			}
-			if oc.StrictSigningKeyUsage {
-				skipId := sctx.Store.IsManaged()
-				if !skipId && len(p.kind) == 1 {
-					skipId = true
-				}
+			// Enforce strict signing key usage for account child signers (users/activations).
+			// When len(p.kind) > 1 (managed account CSR self-signing), only operator-level
+			// strict mode strips the account principal key as before.
+			if oc.StrictSigningKeyUsage || (accStrict && len(p.kind) == 1) {
 				if len(sgnrs) > 1 {
 					sgnrs = sgnrs[1:]
 				} else {
@@ -181,6 +208,16 @@ func (p *SignerParams) getSigners(ctx ActionCtx) ([]string, error) {
 
 func (p *SignerParams) Resolve(ctx ActionCtx) error {
 	return p.ResolveWithPriority(ctx, "")
+}
+
+// ResolveForAccount resolves the key that signs the account claim ac. jwt does
+// not let a classical key sign a claim that has post-quantum keys. For such a
+// claim, the post-quantum signers go first.
+func (p *SignerParams) ResolveForAccount(ctx ActionCtx, ac *jwt.AccountClaims, preferKey string) error {
+	if accountHasPQKeys(ac) {
+		p.requirePostQuantum = true
+	}
+	return p.ResolveWithPriority(ctx, preferKey)
 }
 
 func keyByRoleName(keyStore store.KeyStore, claim *jwt.AccountClaims, role string) nkeys.KeyPair {
@@ -212,10 +249,10 @@ func (p *SignerParams) ResolveWithPriority(ctx ActionCtx, preferKey string) erro
 				}
 			}
 		}
-		// try to interpret as public key. on error try other methods
-		if nkeys.IsValidPublicKey(KeyPathFlag) {
+		// try to interpret as public key or canonical ID. on error try other methods
+		if nkeys.IsValidPublicKey(KeyPathFlag) || nkeys.IsValidID(KeyPathFlag) {
 			for _, k := range p.kind {
-				if k, err := nkeys.Decode(k, []byte(KeyPathFlag)); err == nil && k != nil {
+				if store.IsPublicKey(k, KeyPathFlag) {
 					if kp, _ := ctx.StoreCtx().KeyStore.GetKeyPair(KeyPathFlag); kp != nil {
 						p.signerKP = kp
 						return nil
@@ -242,53 +279,107 @@ func (p *SignerParams) ResolveWithPriority(ctx ActionCtx, preferKey string) erro
 	if err != nil {
 		return fmt.Errorf("error reading signers: %v", err)
 	}
-	for _, s := range signers {
-		if s == preferKey {
-			signers = append([]string{s}, signers...)
-			break
+	if p.requirePostQuantum {
+		var pqSigners []string
+		for _, s := range signers {
+			if nkeys.Algorithm(store.CanonicalKeyID(s)).IsPostQuantum() {
+				pqSigners = append(pqSigners, s)
+			}
+		}
+		if len(pqSigners) > 0 {
+			signers = pqSigners
+		}
+	}
+	preferID := store.CanonicalKeyID(preferKey)
+	if !p.requirePostQuantum || nkeys.Algorithm(preferID).IsPostQuantum() {
+		for _, s := range signers {
+			if s == preferKey || s == preferID {
+				signers = append([]string{s}, signers...)
+				break
+			}
 		}
 	}
 
-	var selected string
 	for _, s := range signers {
-		fp := ctx.StoreCtx().KeyStore.GetKeyPath(s)
-		_, err = os.Stat(fp)
-		if err == nil {
-			selected = fp
-			break
+		if kp, err := ctx.StoreCtx().KeyStore.GetKeyPair(s); kp != nil && err == nil {
+			return p.setSigner(kp)
 		}
 	}
-	if selected == "" {
-		return fmt.Errorf("unable to resolve any of the following signing keys in the keystore: %s", strings.Join(signers, ", "))
-	}
-	p.signerKP, err = ctx.StoreCtx().ResolveKey(selected, p.kind...)
-	return err
+	return fmt.Errorf("unable to resolve any of the following signing keys in the keystore: %s", strings.Join(signers, ", "))
 }
 
-func (p *SignerParams) ForceManagedAccountKey(ctx ActionCtx, kp nkeys.KeyPair) {
-	p.Resolve(ctx)
+func (p *SignerParams) ForceManagedAccountKey(ctx ActionCtx, kp nkeys.KeyPair) error {
+	_ = p.Resolve(ctx)
 	if !ctx.StoreCtx().Store.IsManaged() {
-		return
+		return nil
 	}
 	if p.signerKP != nil && store.KeyPairTypeOk(nkeys.PrefixByteAccount, p.signerKP) {
 		p.signerKP = nil
 	}
 	if p.signerKP != nil {
+		return nil
+	}
+	// use the account as the signer, loading its seed if kp doesn't have it
+	if pk, _ := kp.PrivateKey(); pk != nil {
+		p.signerKP = kp
+		return nil
+	}
+	pub, _ := kp.ID()
+	skp, err := ctx.StoreCtx().KeyStore.GetKeyPair(pub)
+	if err == nil && skp == nil {
+		err = errors.New("not in the keystore")
+	}
+	if err != nil {
+		return fmt.Errorf("unable to load the seed for account %q: %w", pub, err)
+	}
+	p.signerKP = skp
+	return nil
+}
+
+// checkAccountSigner verifies that kp can sign for the account. what names the
+// claims that the key signs, for the error message.
+func checkAccountSigner(kp nkeys.KeyPair, ac *jwt.AccountClaims, strict bool, accName, what string) error {
+	if kp == nil {
+		return nil
+	}
+	id, err := kp.ID()
+	if err != nil {
+		return err
+	}
+	if strict && !ac.SigningKeys.Contains(id) {
+		return fmt.Errorf("account %q requires %s to be signed with a signing key", accName, what)
+	}
+	if !ac.SigningKeys.Contains(id) && id != ac.PrincipalID() {
+		return fmt.Errorf("key %q is not an authorized signer for account %q", id, accName)
+	}
+	return nil
+}
+
+// warnIfIssuedByOperatorRoot emits a best-practice warning when issuerID is the
+// operator root key.
+func warnIfIssuedByOperatorRoot(ctx ActionCtx, r *store.Report, issuerID string) {
+	if oc, err := ctx.StoreCtx().Store.ReadOperatorClaim(); err == nil && issuerID == oc.Subject {
+		r.AddWarning("signed using operator root key %q; best practice is to use an operator signing key (`nsc edit operator --sk generate --require-signing-keys`) and keep the operator root key offline", issuerID)
+	}
+}
+
+// warnIfSigningWithRootKey emits a best-practice warning whenever a claim is
+// signed directly by an operator or account principal root key instead of a
+// dedicated signing key.
+func warnIfSigningWithRootKey(ctx ActionCtx, r *store.Report, signerKP nkeys.KeyPair, accountName string) {
+	if ctx == nil || r == nil || signerKP == nil || ctx.StoreCtx() == nil || ctx.StoreCtx().Store == nil {
 		return
 	}
-	// use the account as the signer
-	p.signerKP = kp
-	// check we have a private key available
-	pk, _ := p.signerKP.PrivateKey()
-	if pk == nil {
-		// try to load it
-		pub, _ := p.signerKP.PublicKey()
-		kp, err := ctx.StoreCtx().KeyStore.GetKeyPair(pub)
-		if err == nil {
-			pk, _ := kp.PrivateKey()
-			if pk != nil {
-				p.signerKP = kp
-			}
+	signerID, err := signerKP.ID()
+	if err != nil || signerID == "" {
+		return
+	}
+	if nkeys.IsValidOperatorID(signerID) {
+		warnIfIssuedByOperatorRoot(ctx, r, signerID)
+	} else if nkeys.IsValidAccountID(signerID) && accountName != "" {
+		if ac, err := ctx.StoreCtx().Store.ReadAccountClaim(accountName); err == nil && ac != nil &&
+			(signerID == ac.PrincipalID() || signerID == ac.Subject) && !ac.SigningKeys.Contains(signerID) {
+			r.AddWarning("signed using account principal key %q; best practice is to use an account signing key (`nsc edit account %s --sk generate --require-signing-keys`) and keep the account principal key offline", signerID, accountName)
 		}
 	}
 }

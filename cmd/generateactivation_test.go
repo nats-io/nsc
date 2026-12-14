@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nsc/v2/cmd/store"
 	"github.com/stretchr/testify/require"
 )
 
@@ -108,7 +109,7 @@ func Test_GenerateActivationOutputsFile(t *testing.T) {
 	outpath := filepath.Join(ts.Dir, "token.jwt")
 	_, err := ExecuteCmd(createGenerateActivationCmd(), []string{"--target-account", pub, "--output-file", outpath}...)
 	require.NoError(t, err)
-	testExternalToken(t, outpath)
+	testExternalToken(t, ts, outpath)
 }
 
 func Test_GenerateActivationTargetAccountByName(t *testing.T) {
@@ -124,11 +125,11 @@ func Test_GenerateActivationTargetAccountByName(t *testing.T) {
 	_, err := ExecuteCmd(createGenerateActivationCmd(), []string{"-a", "A", "--target-account", "B", "--output-file", outpath}...)
 	require.NoError(t, err)
 
-	ac := testExternalToken(t, outpath)
+	ac := testExternalToken(t, ts, outpath)
 	require.Equal(t, ts.GetAccountPublicKey(t, "B"), ac.Subject)
 }
 
-func testExternalToken(t *testing.T, tokenpath string) *jwt.ActivationClaims {
+func testExternalToken(t *testing.T, ts *TestStore, tokenpath string) *jwt.ActivationClaims {
 	_, err := os.Stat(tokenpath)
 	require.NoError(t, err)
 
@@ -138,7 +139,7 @@ func testExternalToken(t *testing.T, tokenpath string) *jwt.ActivationClaims {
 	s, err := jwt.ParseDecoratedJWT(d)
 	require.NoError(t, err)
 
-	ac, err := jwt.DecodeActivationClaims(s)
+	ac, err := ts.Store.DecodeActivationClaims(s, "A")
 	if err != nil && strings.Contains(err.Error(), "illegal base64") {
 		t.Log("failed decoding a claim")
 		t.Log("Extracted token\n", s)
@@ -167,7 +168,7 @@ func Test_InteractiveGenerate(t *testing.T) {
 	_, err := ExecuteInteractiveCmd(cmd, inputs, "-i", "--output-file", outpath)
 	require.NoError(t, err)
 
-	testExternalToken(t, outpath)
+	testExternalToken(t, ts, outpath)
 }
 
 func Test_InteractiveExternalKeyGenerate(t *testing.T) {
@@ -188,7 +189,7 @@ func Test_InteractiveExternalKeyGenerate(t *testing.T) {
 	_, err := ExecuteInteractiveCmd(cmd, inputs, "-i", "--output-file", outpath)
 	require.NoError(t, err)
 
-	testExternalToken(t, outpath)
+	testExternalToken(t, ts, outpath)
 }
 
 func Test_InteractiveMultipleAccountsGenerate(t *testing.T) {
@@ -209,7 +210,7 @@ func Test_InteractiveMultipleAccountsGenerate(t *testing.T) {
 	_, err := ExecuteInteractiveCmd(cmd, inputs, "-i", "--output-file", outpath)
 	require.NoError(t, err)
 
-	testExternalToken(t, outpath)
+	testExternalToken(t, ts, outpath)
 }
 
 func Test_GenerateActivationUsingSigningKey(t *testing.T) {
@@ -236,9 +237,9 @@ func Test_GenerateActivationUsingSigningKey(t *testing.T) {
 
 	token, err := jwt.ParseDecoratedJWT(d)
 	require.NoError(t, err)
-	actc, err := jwt.DecodeActivationClaims(token)
+	actc, err := ts.Store.DecodeActivationClaims(token, "A")
 	require.NoError(t, err)
-	require.Equal(t, actc.Issuer, pk)
+	require.Equal(t, actc.Issuer, store.CanonicalKeyID(pk))
 	require.True(t, ac.DidSign(actc))
 	require.Equal(t, actc.IssuerAccount, ac.Subject)
 }
@@ -268,7 +269,7 @@ func Test_InteractiveGenerateActivationPush(t *testing.T) {
 	tok, err := jwt.ParseDecoratedJWT(d)
 	require.NoError(t, err)
 
-	ac, err := jwt.DecodeActivationClaims(tok)
+	ac, err := ts.Store.DecodeActivationClaims(tok, "A")
 	require.NoError(t, err)
 	id, err := ac.HashID()
 	require.NoError(t, err)

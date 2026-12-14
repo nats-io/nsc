@@ -206,7 +206,7 @@ func (p *LoadParams) addAccount(ctx ActionCtx) error {
 		return fmt.Errorf("failed to parse account name as an nkey: %w", err)
 	}
 	p.accountKeyPair = akp
-	publicAccount, err := akp.PublicKey()
+	publicAccount, err := akp.ID()
 	if err != nil {
 		return err
 	}
@@ -222,12 +222,20 @@ func (p *LoadParams) addAccount(ctx ActionCtx) error {
 	if err != nil {
 		return err
 	}
-	account, err := jwt.DecodeAccountClaims(accJWT)
+	claims, err := jwt.DecodeWithResolver(accJWT, operator.ResolveKey)
 	if err != nil {
 		return err
 	}
+	account, ok := claims.(*jwt.AccountClaims)
+	if !ok {
+		return fmt.Errorf("not account claim")
+	}
+	if !operator.DidSign(account) {
+		return fmt.Errorf("account %q is not signed by an authorized operator key", account.Name)
+	}
 	p.account = account
 	p.accountName = account.Name
+	p.accountPublicKey = account.Subject
 
 	current := GetConfig()
 	err = current.ContextConfig.Update(current.StoreRoot, p.operatorName, "")
@@ -293,7 +301,7 @@ func (p *LoadParams) addUser(ctx ActionCtx) error {
 		return nil
 	}
 
-	kp, err := nkeys.CreatePair(nkeys.PrefixByteUser)
+	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, p.accountKeyPair.Algorithm())
 	if err != nil {
 		return err
 	}
@@ -303,6 +311,9 @@ func (p *LoadParams) addUser(ctx ActionCtx) error {
 	}
 	uc := jwt.NewUserClaims(pub)
 	uc.Name = p.username
+	if signerID, serr := p.accountKeyPair.ID(); serr == nil && p.account != nil && signerID != p.account.Subject {
+		uc.IssuerAccount = p.account.Subject
+	}
 	uc.SetScoped(signerKeyIsScoped(ctx, p.accountName, p.accountKeyPair))
 	userJWT, err := uc.Encode(p.accountKeyPair)
 	if err != nil {

@@ -137,7 +137,7 @@ func (p *RevokeListActivationParams) Validate(ctx ActionCtx) error {
 		}
 	}
 
-	if err := p.SignerParams.Resolve(ctx); err != nil {
+	if err := p.SignerParams.ResolveForAccount(ctx, p.claim, ""); err != nil {
 		return err
 	}
 

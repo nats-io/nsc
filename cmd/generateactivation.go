@@ -215,6 +215,21 @@ func (p *GenerateActivationParams) Validate(ctx ActionCtx) error {
 	if err = p.SignerParams.Resolve(ctx); err != nil {
 		return err
 	}
+	if p.signerKP != nil {
+		spub, err := p.signerKP.ID()
+		if err != nil {
+			return err
+		}
+		if s, ok := p.claims.SigningKeys.GetScope(spub); ok && s != nil {
+			return fmt.Errorf("scoped signing key %q cannot sign activation tokens", spub)
+		}
+		oc, err := ctx.StoreCtx().Store.ReadOperatorClaim()
+		if err != nil {
+			return err
+		}
+		strict := oc.StrictSigningKeyUsage || p.claims.StrictSigningKeyUsage
+		return checkAccountSigner(p.signerKP, p.claims, strict, p.AccountContextParams.Name, "activation tokens")
+	}
 	return nil
 }
 
@@ -228,7 +243,7 @@ func (p *GenerateActivationParams) Run(ctx ActionCtx) (store.Status, error) {
 	p.activation.Activation.ImportSubject = jwt.Subject(p.subject)
 	p.activation.Activation.ImportType = p.export.Type
 
-	spub, err := p.signerKP.PublicKey()
+	spub, err := p.signerKP.ID()
 	if err != nil {
 		return nil, err
 	}
@@ -247,6 +262,7 @@ func (p *GenerateActivationParams) Run(ctx ActionCtx) (store.Status, error) {
 	}
 	r := store.NewDetailedReport(true)
 	r.AddOK("generated %q activation for account %q", p.export.Name, p.accountKey.publicKey)
+	warnIfSigningWithRootKey(ctx, r, p.signerKP, p.AccountContextParams.Name)
 	if p.activation.NotBefore > 0 {
 		r.AddOK("token valid %s - %s", UnixToDate(p.activation.NotBefore), HumanizedDate(p.activation.NotBefore))
 	}

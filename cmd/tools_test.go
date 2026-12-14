@@ -48,7 +48,7 @@ func TestPub(t *testing.T) {
 
 	// create a conn to the server
 	nc, err := nats.Connect(strings.Join(ports.Nats, ","),
-		nats.UserCredentials(ts.KeyStore.CalcUserCredsPath("A", "U")))
+		userCredentialsOption(ts.KeyStore.CalcUserCredsPath("A", "U")))
 	require.NoError(t, err)
 	defer nc.Close()
 
@@ -99,7 +99,7 @@ func TestPubPermissionViolation(t *testing.T) {
 
 	// create a conn to the server
 	nc, err := nats.Connect(strings.Join(ports.Nats, ","),
-		nats.UserCredentials(ts.KeyStore.CalcUserCredsPath("A", "U")))
+		userCredentialsOption(ts.KeyStore.CalcUserCredsPath("A", "U")))
 	require.NoError(t, err)
 	defer nc.Close()
 
@@ -150,7 +150,7 @@ func TestSub(t *testing.T) {
 
 	// create a conn to the server
 	creds := ts.KeyStore.CalcUserCredsPath("A", "U")
-	nc := ts.CreateClient(t, nats.UserCredentials(creds))
+	nc := ts.CreateClient(t, userCredentialsOption(creds))
 	require.NoError(t, nc.Flush())
 	err = nc.Publish(v, []byte(v))
 	require.NoError(t, err)
@@ -223,7 +223,7 @@ func TestReq(t *testing.T) {
 
 	// create a conn to the server
 	creds := ts.KeyStore.CalcUserCredsPath("A", "U")
-	nc := ts.CreateClient(t, nats.UserCredentials(creds))
+	nc := ts.CreateClient(t, userCredentialsOption(creds))
 	require.NoError(t, nc.Flush())
 	sub, err := nc.Subscribe(v, func(m *nats.Msg) {
 		require.NotEmpty(t, m.Reply)
@@ -278,12 +278,15 @@ func TestReply(t *testing.T) {
 
 	// create a conn to the server
 	creds := ts.KeyStore.CalcUserCredsPath("A", "U")
-	nc := ts.CreateClient(t, nats.UserCredentials(creds))
+	nc := ts.CreateClient(t, userCredentialsOption(creds))
 	require.NoError(t, nc.Flush())
 
 	m, err := nc.Request(v, []byte(v), 15*time.Second)
 	require.NoError(t, err)
 	require.Equal(t, v, string(m.Data))
+
+	r := <-c
+	require.NoError(t, r.err)
 }
 
 func TestReplyPermissionViolation(t *testing.T) {
@@ -315,5 +318,3 @@ func TestReplyPermissionViolation(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "Permissions Violation")
 }
-
-

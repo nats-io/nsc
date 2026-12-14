@@ -23,14 +23,20 @@ import (
 
 func storeKeys(t *testing.T, dir string) []nkeys.KeyPair {
 	require.NoError(t, MaybeMakeDir(dir))
-	os, opk, okp := CreateOperatorKey(t)
-	err := WriteFile(filepath.Join(dir, fmt.Sprintf("%s.nk", opk)), os)
+	os, _, okp := CreateOperatorKey(t)
+	oid, err := okp.ID()
 	require.NoError(t, err)
-	as, apk, akp := CreateAccountKey(t)
-	err = WriteFile(filepath.Join(dir, fmt.Sprintf("%s.nk", apk)), as)
+	err = WriteFile(filepath.Join(dir, fmt.Sprintf("%s.nk", oid)), os)
 	require.NoError(t, err)
-	us, upk, ukp := CreateUserKey(t)
-	err = WriteFile(filepath.Join(dir, fmt.Sprintf("%s.nk", upk)), us)
+	as, _, akp := CreateAccountKey(t)
+	aid, err := akp.ID()
+	require.NoError(t, err)
+	err = WriteFile(filepath.Join(dir, fmt.Sprintf("%s.nk", aid)), as)
+	require.NoError(t, err)
+	us, _, ukp := CreateUserKey(t)
+	uid, err := ukp.ID()
+	require.NoError(t, err)
+	err = WriteFile(filepath.Join(dir, fmt.Sprintf("%s.nk", uid)), us)
 	require.NoError(t, err)
 
 	return []nkeys.KeyPair{okp, akp, ukp}

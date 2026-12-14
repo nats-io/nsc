@@ -38,7 +38,11 @@ type PubKeyParams struct {
 }
 
 func (e *PubKeyParams) SetDefaults(ctx ActionCtx) error {
-	if e.publicKey == "" || e.publicKey == "*" || store.IsPublicKey(e.kind, e.publicKey) {
+	if e.publicKey == "" || e.publicKey == "*" {
+		return nil
+	}
+	if store.IsPublicKey(e.kind, e.publicKey) {
+		e.publicKey = store.CanonicalKeyID(e.publicKey)
 		return nil
 	}
 	switch e.kind {
@@ -108,6 +112,9 @@ func (e *PubKeyParams) Edit() error {
 	sv, err := cli.Prompt(m, e.publicKey, cli.Val(e.valid))
 	if err != nil {
 		return err
+	}
+	if sv != "" && sv != "*" && store.IsPublicKey(e.kind, sv) {
+		sv = store.CanonicalKeyID(sv)
 	}
 	e.publicKey = sv
 	return nil

@@ -91,7 +91,7 @@ func (p *DeleteMappingParams) Validate(ctx ActionCtx) error {
 	if p.from == "" {
 		return fmt.Errorf("from subject is required")
 	}
-	if err := p.SignerParams.Resolve(ctx); err != nil {
+	if err := p.SignerParams.ResolveForAccount(ctx, p.claim, ""); err != nil {
 		return err
 	}
 	return nil

@@ -73,7 +73,7 @@ func TestDescribeOperator_Raw(t *testing.T) {
 	stdout, err := ExecuteCmd(createDescribeOperatorCmd())
 	require.NoError(t, err)
 
-	oc, err := jwt.DecodeOperatorClaims(stdout.Out)
+	oc, err := jwt.DecodeOperatorClaims(strings.TrimSpace(stdout.Out))
 	require.NoError(t, err)
 
 	require.NotNil(t, oc)

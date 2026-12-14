@@ -21,7 +21,6 @@ import (
 	cli "github.com/nats-io/cliprompts/v2"
 	"github.com/nats-io/nkeys"
 	"github.com/nats-io/nsc/v2/cmd/store"
-	"github.com/nats-io/nsc/v2/internal/fips"
 	"github.com/spf13/cobra"
 )
 
@@ -29,6 +28,13 @@ type SigningKeysParams struct {
 	flagName string
 	paths    []string
 	kind     nkeys.PrefixByte
+	alg      nkeys.Alg
+	algSet   bool
+}
+
+func (e *SigningKeysParams) SetAlg(alg nkeys.Alg) {
+	e.alg = alg
+	e.algSet = true
 }
 
 func (e *SigningKeysParams) BindFlags(flagName string, shorthand string, kind nkeys.PrefixByte, cmd *cobra.Command) {
@@ -66,18 +72,35 @@ func (e *SigningKeysParams) resolve(s string) (nkeys.KeyPair, error) {
 		return nil, fmt.Errorf("signing key cannot be empty")
 	}
 	if s == "generate" {
-		if e.kind == nkeys.PrefixByteCurve && fips.Enforced() {
-			return nil, fips.DisabledError("curve signing key generation", "X25519")
+		alg := e.alg
+		if !e.algSet {
+			if e.kind == nkeys.PrefixByteCurve {
+				alg = nkeys.AlgXWingMLDSA44
+			} else {
+				alg = nkeys.AlgMLDSA44
+			}
 		}
-		if kp, err := nkeys.CreatePair(e.kind); err != nil {
-			return nil, err
-		} else if s, err = kp.PublicKey(); err != nil {
-			return nil, err
-		} else if _, err = store.StoreKey(kp); err != nil {
+		kp, err := createPairWithAlg(e.kind, alg, "curve signing key generation")
+		if err != nil {
 			return nil, err
 		}
+		if _, err = store.StoreKey(kp); err != nil {
+			return nil, err
+		}
+		return kp, nil
 	}
 	kp, err := store.ResolveKey(s)
+	if err != nil || kp == nil {
+		if store.IsKeyID(e.kind, s) {
+			ks := store.NewKeyStore("")
+			if kkp, kerr := ks.GetKeyPair(s); kerr == nil && kkp != nil {
+				kp = kkp
+				err = nil
+			} else {
+				return nil, fmt.Errorf("post-quantum %s key ID %q cannot be used without its full public key or private key in the keystore", e.label(), s)
+			}
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

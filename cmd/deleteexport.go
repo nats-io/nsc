@@ -124,7 +124,7 @@ func (p *DeleteExportParams) Validate(ctx ActionCtx) error {
 	if p.index == -1 {
 		return fmt.Errorf("no export matching %q found", p.subject)
 	}
-	if err := p.SignerParams.Resolve(ctx); err != nil {
+	if err := p.SignerParams.ResolveForAccount(ctx, p.claim, ""); err != nil {
 		return err
 	}
 	return nil

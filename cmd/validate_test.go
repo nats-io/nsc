@@ -73,7 +73,9 @@ func Test_ValidateBadOperatorIssuer(t *testing.T) {
 	_, _, kp := CreateOperatorKey(t)
 	token, err := oc.Encode(kp)
 	require.NoError(t, err)
-	require.NoError(t, ts.Store.StoreRaw([]byte(token)))
+	fp := filepath.Join(ts.StoreDir, "O", store.JwtName("O"))
+	require.NoError(t, os.Remove(fp))
+	require.NoError(t, WriteFile(fp, []byte(token)))
 
 	out, err := ExecuteCmd(createValidateCommand())
 	require.Error(t, err)
@@ -113,9 +115,9 @@ func Test_ValidateBadAccountIssuer(t *testing.T) {
 	_, _, kp := CreateOperatorKey(t)
 	token, err := ac.Encode(kp)
 	require.NoError(t, err)
-	rs, err := ts.Store.StoreClaim([]byte(token))
-	require.NoError(t, err)
-	require.Nil(t, rs)
+	fp := filepath.Join(ts.StoreDir, "O", store.Accounts, "A", store.JwtName("A"))
+	require.NoError(t, os.Remove(fp))
+	require.NoError(t, WriteFile(fp, []byte(token)))
 
 	out, err := ExecuteCmd(createValidateCommand())
 	require.Error(t, err)

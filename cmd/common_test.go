@@ -27,6 +27,7 @@ import (
 	"github.com/mitchellh/go-homedir"
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
+	"github.com/nats-io/nsc/v2/cmd/store"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
@@ -458,10 +459,11 @@ func TestPushAccount(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, sraw)
 
-	ac, err = jwt.DecodeAccountClaims(string(sraw))
+	rawAC, err := jwt.DecodeWithKey(string(sraw), opk)
 	require.NoError(t, err)
-	require.Equal(t, apk, ac.Subject)
-	require.Equal(t, opk, ac.Issuer)
+	ac = rawAC.(*jwt.AccountClaims)
+	require.Equal(t, store.CanonicalKeyID(apk), ac.Subject)
+	require.Equal(t, store.CanonicalKeyID(opk), ac.Issuer)
 }
 
 func TestCommon_IsAccountAvailable(t *testing.T) {
