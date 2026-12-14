@@ -56,82 +56,6 @@ type Store struct {
 	Dir            string
 	Info           Info
 	DefaultAccount string
-	cache          claimCache
-}
-
-// claimCache keeps the verified operator claims and the verified account claims
-// for the lookups that the store makes when it resolves an issuer key. A
-// post-quantum JWT does not verify by itself. Without the cache, each decode
-// verifies the account and the operator of its issuer again.
-type claimCache struct {
-	sync.Mutex
-	opRaw    string
-	op       *jwt.OperatorClaims
-	accounts map[string]cachedAccount
-}
-
-type cachedAccount struct {
-	raw string
-	op  *jwt.OperatorClaims // the operator claims that were current at the decode
-	ac  *jwt.AccountClaims
-}
-
-// cachedOperatorClaim is ReadOperatorClaim for callers that only read the
-// claims. It reads the JWT file on each call. It decodes the JWT only if the
-// content is not the same as the last time.
-func (s *Store) cachedOperatorClaim() (*jwt.OperatorClaims, error) {
-	d, err := s.ReadRawOperatorClaim()
-	if err != nil {
-		return nil, err
-	}
-	raw := string(d)
-	c := &s.cache
-	c.Lock()
-	oc := c.op
-	hit := oc != nil && c.opRaw == raw
-	c.Unlock()
-	if hit {
-		return oc, nil
-	}
-	if oc, err = s.DecodeOperatorClaims(raw); err != nil {
-		return nil, err
-	}
-	c.Lock()
-	c.opRaw, c.op = raw, oc
-	c.Unlock()
-	return oc, nil
-}
-
-// cachedAccountClaim is ReadAccountClaim for callers that only read the claims.
-// A cached account is valid while its JWT file and the operator claims are the
-// same as at the decode.
-func (s *Store) cachedAccountClaim(name string) (*jwt.AccountClaims, error) {
-	d, err := s.ReadRawAccountClaim(name)
-	if err != nil {
-		return nil, err
-	}
-	raw := string(d)
-	op, _ := s.cachedOperatorClaim()
-	c := &s.cache
-	c.Lock()
-	e, ok := c.accounts[name]
-	c.Unlock()
-	if ok && op != nil && e.op == op && e.raw == raw {
-		return e.ac, nil
-	}
-	ac, err := s.DecodeAccountClaims(raw)
-	if err != nil {
-		return nil, err
-	}
-	if op != nil {
-		c.Lock()
-		if c.accounts == nil {
-			c.accounts = make(map[string]cachedAccount)
-		}
-		c.accounts[name] = cachedAccount{raw: raw, op: op, ac: ac}
-		c.Unlock()
-	}
-	return ac, nil
 }
 
 type Info struct {
@@ -424,72 +348,6 @@ func (s *Store) ListEntries(name ...string) ([]string, error) {
 	return entries, nil
 }
 
-func (s *Store) resolveKeyFromAccount(accountName, issuerID string) (string, bool) {
-	if s == nil || accountName == "" || issuerID == "" {
-		return "", false
-	}
-	ac, err := s.cachedAccountClaim(accountName)
-	if err != nil || ac == nil {
-		return "", false
-	}
-	return ac.ResolveKey(issuerID)
-}
-
-func (s *Store) resolveKeyFromAccounts(issuerID, accountHint string) (string, bool) {
-	if s == nil || issuerID == "" {
-		return "", false
-	}
-	if accountHint != "" {
-		if pub, ok := s.resolveKeyFromAccount(accountHint, issuerID); ok {
-			return pub, true
-		}
-	}
-	accounts, err := s.ListSubContainers(Accounts)
-	if err != nil {
-		return "", false
-	}
-	for _, name := range accounts {
-		if name == accountHint {
-			continue
-		}
-		if pub, ok := s.resolveKeyFromAccount(name, issuerID); ok {
-			return pub, true
-		}
-	}
-	return "", false
-}
-
-// ResolveIssuerKey resolves a canonical issuer ID to its full encoded NKey public key
-// using the store's operator claim, account claims (principal and signing keys),
-// and local keystore as a final fallback.
-func (s *Store) ResolveIssuerKey(issuerID string, accountHint string) (string, bool) {
-	if s == nil || issuerID == "" {
-		return "", false
-	}
-	if nkeys.IsValidPublicKey(issuerID) {
-		return issuerID, true
-	}
-	if nkeys.IsValidOperatorID(issuerID) {
-		if oc, err := s.cachedOperatorClaim(); err == nil && oc != nil {
-			if pub, ok := oc.ResolveKey(issuerID); ok {
-				return pub, true
-			}
-		}
-	} else if nkeys.IsValidAccountID(issuerID) {
-		if pub, ok := s.resolveKeyFromAccounts(issuerID, accountHint); ok {
-			return pub, true
-		}
-	}
-	return s.keyStorePublicKey(issuerID)
-}
-
-// keyStorePublicKey resolves an issuer ID from the local keystore.
-func (s *Store) keyStorePublicKey(issuerID string) (string, bool) {
-	ks := NewKeyStore(s.GetName())
-	pub, err := ks.GetPublicKey(issuerID)
-	return pub, err == nil && pub != ""
-}
-
 // VerifyToken verifies a parsed JWT. A token that carries its own key verifies
 // by itself. A post-quantum token needs resolve to supply the full public key
 // of the issuer.
@@ -509,13 +367,31 @@ func VerifyToken(ut *jwt.UnverifiedToken, resolve jwt.KeyResolver) (jwt.Claims, 
 // UnverifiedClaims parses a JWT and returns its claims as T. It does not verify
 // the signature. Do not use the claims for an authorization decision.
 func UnverifiedClaims[T jwt.Claims](token string) (T, bool) {
+	c, _, err := ParseAs[T](token, "")
+	return c, err == nil
+}
+
+// ParseAs parses a JWT from the store as T, and returns the parsed token with
+// it for a later VerifyToken. It does not verify the signature: a JWT that its
+// parent no longer authorizes still loads, so that it can be shown, edited and
+// signed again. Validate verifies.
+func ParseAs[T jwt.Claims](token, kind string) (T, *jwt.UnverifiedToken, error) {
 	var zero T
 	ut, err := jwt.ParseUnverified(strings.TrimSpace(token))
 	if err != nil {
-		return zero, false
+		return zero, nil, err
 	}
 	c, ok := ut.UnverifiedClaims().(T)
-	return c, ok
+	if !ok {
+		return zero, nil, fmt.Errorf("not %s claim", kind)
+	}
+	return c, ut, nil
+}
+
+// loadAs is ParseAs without the token.
+func loadAs[T jwt.Claims](token, kind string) (T, error) {
+	c, _, err := ParseAs[T](token, kind)
+	return c, err
 }
 
 // GenericClaims parses a JWT as GenericClaims. It does not verify the signature.
@@ -531,51 +407,136 @@ func GenericClaims(token string) (*jwt.GenericClaims, error) {
 	return gc, nil
 }
 
-// DecodeClaim decodes and verifies a JWT using self-verification where possible and
-// resolving post-quantum issuer public keys from the store when required.
-func (s *Store) DecodeClaim(token string, accountHint string) (jwt.Claims, error) {
+// IssuingAccountID is the ID of the account that issued a JWT: its
+// issuer_account, or its issuer when the account identity signed it.
+func IssuingAccountID(ut *jwt.UnverifiedToken) string {
+	if id := ut.IssuerAccount(); id != "" {
+		return id
+	}
+	return ut.Issuer()
+}
+
+// AccountByID returns the name and claims of the account in the store whose ID is id.
+func (s *Store) AccountByID(id string) (string, *jwt.AccountClaims, bool) {
+	if s == nil || id == "" {
+		return "", nil, false
+	}
+	names, err := s.ListSubContainers(Accounts)
+	if err != nil {
+		return "", nil, false
+	}
+	for _, n := range names {
+		if ac, err := s.ReadAccountClaim(n); err == nil && ac.Subject == id {
+			return n, ac, true
+		}
+	}
+	return "", nil, false
+}
+
+// issuingAccount returns the account claims of the account that issued ut.
+// When accountName is set, the JWT must name that account.
+func (s *Store) issuingAccount(ut *jwt.UnverifiedToken, accountName string) (*jwt.AccountClaims, error) {
+	id := IssuingAccountID(ut)
+	if accountName == "" {
+		_, ac, ok := s.AccountByID(id)
+		if !ok {
+			return nil, fmt.Errorf("account with public key %q is not in the store", id)
+		}
+		return ac, nil
+	}
+	ac, err := s.ReadAccountClaim(accountName)
+	if err != nil {
+		return nil, err
+	}
+	if ac.Subject != id {
+		return nil, fmt.Errorf("jwt %q is issued by account %q, not by account %q (%s)", ut.Subject(), id, accountName, ac.Subject)
+	}
+	return ac, nil
+}
+
+// IssuerResolver resolves the issuer key of ut the way nats-server does: from
+// the keys of its parent only. An operator signs itself, the operator signs
+// an account (or the account signs itself), and the account named by the JWT
+// signs everything else. A key that the parent no longer lists doesn't resolve.
+func (s *Store) IssuerResolver(ut *jwt.UnverifiedToken, accountName string) jwt.KeyResolver {
+	r, err := s.issuerResolver(ut, accountName)
+	if err != nil {
+		return noKey
+	}
+	return r
+}
+
+// noKey is a resolver that knows no keys.
+func noKey(string) (string, bool) { return "", false }
+
+// issuerResolver is IssuerResolver, with the reason the issuing account
+// can't be found.
+func (s *Store) issuerResolver(ut *jwt.UnverifiedToken, accountName string) (jwt.KeyResolver, error) {
+	if s == nil {
+		return nil, errors.New("no store")
+	}
+	switch c := ut.UnverifiedClaims().(type) {
+	case *jwt.OperatorClaims:
+		return c.ResolveKey, nil
+	case *jwt.AccountClaims:
+		oc, _ := s.ReadOperatorClaim()
+		return AccountJWTResolver(oc, c), nil
+	default:
+		ac, err := s.issuingAccount(ut, accountName)
+		if err != nil {
+			return nil, err
+		}
+		return ac.ResolveKey, nil
+	}
+}
+
+// AccountJWTResolver resolves the issuer key of an account JWT: a key of the
+// operator, or of the account itself when it is self-signed.
+func AccountJWTResolver(oc *jwt.OperatorClaims, ac *jwt.AccountClaims) jwt.KeyResolver {
+	return func(issuer string) (string, bool) {
+		if oc != nil {
+			if pub, ok := oc.ResolveKey(issuer); ok {
+				return pub, true
+			}
+		}
+		return ac.ResolveKey(issuer)
+	}
+}
+
+// DecodeClaim decodes and verifies a JWT. A JWT that doesn't verify by itself,
+// as a post-quantum one, verifies with the keys of its parent in the store, see
+// IssuerResolver. accountName, when set, is the account that must have issued a
+// user JWT. Use it for JWTs from outside the store. To read a JWT that is in the
+// store use the Read and Load functions, which don't verify.
+func (s *Store) DecodeClaim(token string, accountName string) (jwt.Claims, error) {
 	ut, err := jwt.ParseUnverified(strings.TrimSpace(token))
 	if err != nil {
 		return nil, err
 	}
-	return VerifyToken(ut, func(issuer string) (string, bool) {
-		if s == nil {
-			return "", false
+	// a user that names an account must be issued by it
+	if accountName != "" && ut.Type() == jwt.UserClaim && s != nil {
+		r, err := s.issuerResolver(ut, accountName)
+		if err != nil {
+			return nil, err
 		}
-		switch c := ut.UnverifiedClaims().(type) {
-		case *jwt.OperatorClaims:
-			// An operator claim signed by one of its own signing keys.
-			if pub, ok := c.ResolveKey(issuer); ok {
-				return pub, true
-			}
-		case *jwt.AccountClaims:
-			if oc, err := s.cachedOperatorClaim(); err == nil {
-				if pub, ok := oc.ResolveKey(issuer); ok {
-					return pub, true
-				}
-			}
-			if pub, ok := c.ResolveKey(issuer); ok {
-				return pub, true
-			}
-		default:
-			return s.ResolveIssuerKey(issuer, accountHint)
-		}
-		return s.keyStorePublicKey(issuer)
-	})
-}
-
-// DecodeGeneric decodes and verifies a JWT as GenericClaims using the store's key chain.
-func (s *Store) DecodeGeneric(token string, accountHint string) (*jwt.GenericClaims, error) {
-	if _, err := s.DecodeClaim(token, accountHint); err != nil {
-		return nil, err
+		return VerifyToken(ut, r)
 	}
-	return GenericClaims(token)
+	// a JWT that verifies by itself needs nothing from the store
+	c, err := ut.Verify(nil)
+	if !errors.Is(err, jwt.ErrIssuerKeyRequired) {
+		return c, err
+	}
+	r, rerr := s.issuerResolver(ut, accountName)
+	if rerr != nil {
+		return nil, fmt.Errorf("%w: %v", err, rerr)
+	}
+	return VerifyToken(ut, r)
 }
 
 // decodeAs decodes and verifies a JWT, and returns its claims as T.
-func decodeAs[T jwt.Claims](s *Store, token, accountHint, kind string) (T, error) {
+func decodeAs[T jwt.Claims](s *Store, token, accountName, kind string) (T, error) {
 	var zero T
-	claims, err := s.DecodeClaim(token, accountHint)
+	claims, err := s.DecodeClaim(token, accountName)
 	if err != nil {
 		return zero, err
 	}
@@ -597,36 +558,20 @@ func (s *Store) DecodeAccountClaims(token string) (*jwt.AccountClaims, error) {
 }
 
 // DecodeUserClaims decodes and verifies a User JWT using the store's key chain.
-func (s *Store) DecodeUserClaims(token string, accountHint string) (*jwt.UserClaims, error) {
-	return decodeAs[*jwt.UserClaims](s, token, accountHint, "user")
+func (s *Store) DecodeUserClaims(token string, accountName string) (*jwt.UserClaims, error) {
+	return decodeAs[*jwt.UserClaims](s, token, accountName, "user")
 }
 
 // DecodeActivationClaims decodes and verifies an Activation JWT using the store's key chain.
-func (s *Store) DecodeActivationClaims(token string, accountHint string) (*jwt.ActivationClaims, error) {
-	return decodeAs[*jwt.ActivationClaims](s, token, accountHint, "activation")
-}
-
-// invalidJWTErr explains why the store cannot decode a JWT. A user JWT whose
-// issuer key is unknown means that the store does not have its account.
-func invalidJWTErr(token string, err error) error {
-	if errors.Is(err, jwt.ErrIssuerKeyRequired) {
-		if uc, ok := UnverifiedClaims[*jwt.UserClaims](token); ok {
-			issuer := uc.Issuer
-			if uc.IssuerAccount != "" {
-				issuer = uc.IssuerAccount
-			}
-			return fmt.Errorf("account with public key %q is not in the store", issuer)
-		}
-	}
-	return fmt.Errorf("invalid jwt: %w", err)
+func (s *Store) DecodeActivationClaims(token string, accountName string) (*jwt.ActivationClaims, error) {
+	return decodeAs[*jwt.ActivationClaims](s, token, accountName, "activation")
 }
 
 func (s *Store) ClaimType(data []byte) (jwt.ClaimType, error) {
-	// Decode the jwt to figure out where it goes
-	token := strings.TrimSpace(string(data))
-	gc, err := s.DecodeGeneric(token, "")
+	// parse the jwt to figure out where it goes
+	gc, err := GenericClaims(string(data))
 	if err != nil {
-		return "", invalidJWTErr(token, err)
+		return "", fmt.Errorf("invalid jwt: %w", err)
 	}
 	if gc.Name == "" {
 		return "", errors.New("jwt claim doesn't have a name")
@@ -684,7 +629,7 @@ func IsResolverURL(u string) bool {
 }
 
 func (s *Store) handleManagedAccount(data []byte) (*Report, error) {
-	ac, err := s.DecodeAccountClaims(string(data))
+	ac, err := loadAs[*jwt.AccountClaims](string(data), "account")
 	if err != nil {
 		return nil, fmt.Errorf("error decoding account claim")
 	}
@@ -751,7 +696,7 @@ func (s *Store) StoreClaim(data []byte) (*Report, error) {
 		if pull.Code() == OK {
 			// Verify the pulled JWT belongs to the pushed account and is signed by the operator
 			// before storing it locally.
-			pushedAC, perr := s.DecodeAccountClaims(string(data))
+			pushedAC, perr := loadAs[*jwt.AccountClaims](string(data), "account")
 			if perr != nil {
 				pp.AddError("failed to decode pushed account jwt: %v", perr)
 				return pp, perr
@@ -795,9 +740,13 @@ func (s *Store) StoreRaw(data []byte) error {
 		return ErrNoStoreSet
 	}
 	token := strings.TrimSpace(string(data))
-	claims, err := s.DecodeClaim(token, "")
+	ut, err := jwt.ParseUnverified(token)
 	if err != nil {
-		return invalidJWTErr(token, err)
+		return fmt.Errorf("invalid jwt: %w", err)
+	}
+	claims := ut.UnverifiedClaims()
+	if claims == nil {
+		return errors.New("invalid jwt")
 	}
 	claimName := SafeName(claims.Claims().Name)
 	if claimName == "" {
@@ -809,49 +758,49 @@ func (s *Store) StoreRaw(data []byte) error {
 	var path string
 	switch c := claims.(type) {
 	case *jwt.AccountClaims:
-		path = filepath.Join(Accounts, claimName, JwtName(claimName))
-	case *jwt.UserClaims:
-		issuer := c.Issuer
-		if c.IssuerAccount != "" {
-			issuer = c.IssuerAccount
-		}
-		opStrict := false
-		if oc, oerr := s.cachedOperatorClaim(); oerr == nil && oc != nil {
-			opStrict = oc.StrictSigningKeyUsage
-		}
-		var account string
-		dirEntries, err := s.List(Accounts)
-		if err != nil {
+		oc, _ := s.ReadOperatorClaim()
+		if err := checkSignature(ut, AccountJWTResolver(oc, c)); err != nil {
 			return err
 		}
-		for _, i := range dirEntries {
-			if i.IsDir() {
-				ac, err := s.cachedAccountClaim(i.Name())
-				if err != nil {
-					return err
-				}
-				if ac.DidSignWithStrict(c, opStrict) {
-					if scope, ok := ac.SigningKeys.GetScope(c.Issuer); ok && scope != nil {
-						if verr := scope.ValidateScopedSigner(c); verr != nil {
-							return verr
-						}
-					}
-					account = i.Name()
-					break
-				}
-			}
+		path = filepath.Join(Accounts, claimName, JwtName(claimName))
+	case *jwt.UserClaims:
+		// a user goes in the directory of the account that it names
+		id := IssuingAccountID(ut)
+		account, ac, ok := s.AccountByID(id)
+		if !ok {
+			return fmt.Errorf("account with public key %q is not in the store", id)
 		}
-		if account == "" {
-			return fmt.Errorf("account with public key %q is not in the store", issuer)
+		if err := checkSignature(ut, ac.ResolveKey); err != nil {
+			return err
+		}
+		if scope, ok := ac.SigningKeys.GetScope(c.Issuer); ok && scope != nil {
+			if verr := scope.ValidateScopedSigner(c); verr != nil {
+				return verr
+			}
 		}
 		path = filepath.Join(Accounts, account, Users, JwtName(claimName))
 	case *jwt.OperatorClaims:
+		if err := checkSignature(ut, c.ResolveKey); err != nil {
+			return err
+		}
 		path = JwtName(s.GetName())
 	default:
 		return fmt.Errorf("unsuported store claim type: %s", claims.ClaimType())
 	}
 
 	return s.Write(data, path)
+}
+
+// checkSignature refuses a JWT whose signature doesn't match its issuer key,
+// as one that was changed after it was signed. It doesn't check that the
+// issuer is a current key of its parent, so a JWT signed by a key that was
+// since removed is stored; validate reports it. A post-quantum issuer whose
+// key can't be found can't be checked.
+func checkSignature(ut *jwt.UnverifiedToken, resolve jwt.KeyResolver) error {
+	if _, err := VerifyToken(ut, resolve); err != nil && !errors.Is(err, jwt.ErrIssuerKeyRequired) {
+		return fmt.Errorf("invalid jwt: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) GetName() string {
@@ -903,15 +852,7 @@ func (s *Store) LoadClaim(name ...string) (*jwt.GenericClaims, error) {
 		if err != nil {
 			return nil, err
 		}
-		var accountHint string
-		if len(name) >= 2 && name[0] == Accounts {
-			accountHint = name[1]
-		}
-		c, err := s.DecodeGeneric(string(d), accountHint)
-		if err != nil {
-			return nil, err
-		}
-		return c, nil
+		return GenericClaims(string(d))
 	}
 	return nil, nil
 }
@@ -921,11 +862,7 @@ func (s *Store) ReadOperatorClaim() (*jwt.OperatorClaims, error) {
 	if err != nil {
 		return nil, err
 	}
-	c, err := s.DecodeOperatorClaims(string(d))
-	if err != nil {
-		return nil, err
-	}
-	return c, nil
+	return loadAs[*jwt.OperatorClaims](string(d), "operator")
 }
 
 func (s *Store) ReadRawOperatorClaim() ([]byte, error) {
@@ -948,11 +885,7 @@ func (s *Store) ReadAccountClaim(name string) (*jwt.AccountClaims, error) {
 	if err != nil {
 		return nil, err
 	}
-	c, err := s.DecodeAccountClaims(string(d))
-	if err != nil {
-		return nil, err
-	}
-	return c, nil
+	return loadAs[*jwt.AccountClaims](string(d), "account")
 }
 
 func (s *Store) ReadRawAccountClaim(name string) ([]byte, error) {
@@ -974,11 +907,7 @@ func (s *Store) ReadUserClaim(accountName string, name string) (*jwt.UserClaims,
 	if err != nil {
 		return nil, err
 	}
-	c, err := s.DecodeUserClaims(string(d), accountName)
-	if err != nil {
-		return nil, err
-	}
-	return c, nil
+	return loadAs[*jwt.UserClaims](string(d), "user")
 }
 
 func (s *Store) ReadRawUserClaim(accountName string, name string) ([]byte, error) {
@@ -1092,14 +1021,6 @@ func (ctx *Context) SetContext(name string, pub string) error {
 	return nil
 }
 
-func (s *Store) loadClaimUnverified(name ...string) (*jwt.GenericClaims, error) {
-	d, err := s.Read(name...)
-	if err != nil {
-		return nil, err
-	}
-	return GenericClaims(string(d))
-}
-
 func (s *Store) GetContext() (*Context, error) {
 	var c Context
 	var err error
@@ -1109,12 +1030,7 @@ func (s *Store) GetContext() (*Context, error) {
 
 	root, err := s.LoadRootClaim()
 	if err != nil {
-		if errors.Is(err, jwt.ErrIssuerKeyRequired) {
-			root, err = s.loadClaimUnverified(JwtName(s.GetName()))
-		}
-		if err != nil {
-			return nil, fmt.Errorf("error reading root: %w", err)
-		}
+		return nil, fmt.Errorf("error reading root: %w", err)
 	}
 
 	if root != nil {
@@ -1128,16 +1044,8 @@ func (s *Store) GetContext() (*Context, error) {
 
 	if s.DefaultAccount != "" {
 		ac, err = s.LoadClaim(Accounts, s.DefaultAccount, JwtName(s.DefaultAccount))
-		if err != nil && errors.Is(err, jwt.ErrIssuerKeyRequired) {
-			ac, err = s.loadClaimUnverified(Accounts, s.DefaultAccount, JwtName(s.DefaultAccount))
-		}
 	} else {
 		ac, err = s.LoadDefaultEntity(Accounts)
-		if err != nil && errors.Is(err, jwt.ErrIssuerKeyRequired) {
-			if dirs, lerr := s.ListSubContainers(Accounts); lerr == nil && len(dirs) == 1 {
-				ac, err = s.loadClaimUnverified(Accounts, dirs[0], JwtName(dirs[0]))
-			}
-		}
 	}
 
 	if err != nil {

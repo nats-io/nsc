@@ -358,3 +358,97 @@ func Test_FixRejectsNonCurveFallback(t *testing.T) {
 		})
 	}
 }
+
+func Test_FixReportsBadUserFile(t *testing.T) {
+	ts := NewTestStore(t, "T")
+	defer ts.Done(t)
+
+	in := filepath.Join(ts.Dir, "in")
+	require.NoError(t, MaybeMakeDir(in))
+
+	_, opk, okp := CreateOperatorKey(t)
+	oc := jwt.NewOperatorClaims(opk)
+	oc.Name = "O"
+	otok, err := oc.Encode(okp)
+	require.NoError(t, err)
+	require.NoError(t, WriteFile(filepath.Join(in, "o.jwt"), []byte(otok)))
+
+	_, apk, akp := CreateAccountKey(t)
+	ac := jwt.NewAccountClaims(apk)
+	ac.Name = "A"
+	atok, err := ac.Encode(okp)
+	require.NoError(t, err)
+	require.NoError(t, WriteFile(filepath.Join(in, "a.jwt"), []byte(atok)))
+
+	user := func(name string) string {
+		_, upk, _ := CreateUserKey(t)
+		uc := jwt.NewUserClaims(upk)
+		uc.Name = name
+		tok, err := uc.Encode(akp)
+		require.NoError(t, err)
+		return tok
+	}
+	require.NoError(t, WriteFile(filepath.Join(in, "good.jwt"), []byte(user("good"))))
+	// the payload of one user with the signature of another, as a JWT changed
+	// after it was signed
+	a, b := strings.Split(user("x"), "."), strings.Split(user("bad"), ".")
+	bad := filepath.Join(in, "bad.jwt")
+	require.NoError(t, WriteFile(bad, []byte(a[0]+"."+b[1]+"."+a[2])))
+
+	// the bad file is reported by its path, the rest is fixed
+	ofp := filepath.Join(ts.Dir, "out")
+	out, _ := ExecuteCmd(createFixCmd(), "--in", in, "--out", ofp)
+	require.Contains(t, out.Out+out.Err, bad)
+
+	s, err := store.LoadStore(filepath.Join(ofp, "operators", "O"))
+	require.NoError(t, err)
+	require.True(t, s.Has(store.Accounts, "A", store.Users, store.JwtName("good")))
+	require.False(t, s.Has(store.Accounts, "A", store.Users, store.JwtName("bad")))
+}
+
+func Test_FixDuplicateUser(t *testing.T) {
+	ts := NewTestStore(t, "T")
+	defer ts.Done(t)
+
+	in := filepath.Join(ts.Dir, "in")
+	require.NoError(t, MaybeMakeDir(in))
+
+	_, opk, okp := CreateOperatorKey(t)
+	oc := jwt.NewOperatorClaims(opk)
+	oc.Name = "O"
+	otok, err := oc.Encode(okp)
+	require.NoError(t, err)
+	require.NoError(t, WriteFile(filepath.Join(in, "o.jwt"), []byte(otok)))
+
+	_, apk, akp := CreateAccountKey(t)
+	ac := jwt.NewAccountClaims(apk)
+	ac.Name = "A"
+	atok, err := ac.Encode(okp)
+	require.NoError(t, err)
+	require.NoError(t, WriteFile(filepath.Join(in, "a.jwt"), []byte(atok)))
+
+	// two users named u with different keys
+	var paths []string
+	for _, f := range []string{"u1.jwt", "u2.jwt"} {
+		_, upk, _ := CreateUserKey(t)
+		uc := jwt.NewUserClaims(upk)
+		uc.Name = "u"
+		tok, err := uc.Encode(akp)
+		require.NoError(t, err)
+		fp := filepath.Join(in, f)
+		require.NoError(t, WriteFile(fp, []byte(tok)))
+		paths = append(paths, fp)
+	}
+
+	ofp := filepath.Join(ts.Dir, "out")
+	out, _ := ExecuteCmd(createFixCmd(), "--in", in, "--out", ofp)
+	// the duplicate is ignored, both files are listed
+	require.Contains(t, out.Out+out.Err, `duplicate user "u" in account "A" ignored`)
+	for _, fp := range paths {
+		require.Contains(t, out.Out+out.Err, fp)
+	}
+	s, err := store.LoadStore(filepath.Join(ofp, "operators", "O"))
+	require.NoError(t, err)
+	_, err = s.ReadUserClaim("A", "u")
+	require.NoError(t, err)
+}

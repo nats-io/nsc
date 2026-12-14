@@ -504,7 +504,8 @@ func (mj MultiJob) Summary() (string, error) {
 		}
 		return m, nil
 	}
-	if ok == 0 {
+	// a job with warnings succeeded
+	if ok+warn == 0 {
 		m := "none of the jobs succeeded"
 		if c == 1 {
 			m = "job failed"
@@ -515,5 +516,5 @@ func (mj MultiJob) Summary() (string, error) {
 		return "", fmt.Errorf("%d jobs failed - %d jobs succeeded and %d had warnings", err, ok, warn)
 	}
 
-	return fmt.Sprintf("%d jobs succeeded - there were %d errors and %d warnings", ok, err, warn), nil
+	return fmt.Sprintf("%d jobs succeeded - there were %d errors and %d warnings", ok+warn, err, warn), nil
 }

@@ -17,9 +17,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nkeys"
 	"github.com/nats-io/nsc/v2/cmd/store"
 	"github.com/stretchr/testify/require"
 )
@@ -171,4 +173,34 @@ func TestDescribeJwt_JsonPath(t *testing.T) {
 	ac, err := ts.Store.ReadAccountClaim("A")
 	require.NoError(t, err)
 	require.Equal(t, fmt.Sprintf("\"%s\"\n", ac.Subject), out.Out)
+}
+
+func Test_DescribeJwtUserFromAnotherStore(t *testing.T) {
+	ts := NewTestStore(t, "O")
+	defer ts.Done(t)
+
+	// a user of an account that isn't in this store is described. an ed25519
+	// user verifies by itself, a post-quantum one names its issuer by id, so
+	// without the account it is shown as not verified
+	for _, alg := range []nkeys.Alg{nkeys.AlgEd25519, nkeys.AlgMLDSA44} {
+		t.Run(alg.String(), func(t *testing.T) {
+			akp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, alg)
+			require.NoError(t, err)
+			ukp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, alg)
+			require.NoError(t, err)
+			upk, err := ukp.PublicKey()
+			require.NoError(t, err)
+			uc := jwt.NewUserClaims(upk)
+			uc.Name = "foreign"
+			tok, err := uc.Encode(akp)
+			require.NoError(t, err)
+			fp := filepath.Join(ts.Dir, alg.String()+".jwt")
+			require.NoError(t, WriteFile(fp, []byte(tok)))
+
+			out, err := ExecuteCmd(createDescribeJwtCmd(), "--file", fp)
+			require.NoError(t, err)
+			require.Contains(t, out.Out, "foreign")
+			require.Equal(t, alg.IsPostQuantum(), strings.Contains(out.Out, "signature not verified"))
+		})
+	}
 }

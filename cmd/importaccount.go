@@ -140,30 +140,6 @@ func (p *ImportAccount) Validate(ctx ActionCtx) error {
 	return nil
 }
 
-func findAccountBySubject(s *store.Store, subject string) (string, *jwt.AccountClaims, error) {
-	accounts, err := s.ListSubContainers(store.Accounts)
-	if err != nil {
-		return "", nil, err
-	}
-	for _, name := range accounts {
-		raw, err := s.ReadRawAccountClaim(name)
-		if err != nil {
-			continue
-		}
-		// Check raw subject unverified so an unreadable/rotated account cannot silently hide a subject match.
-		uac, ok := store.UnverifiedClaims[*jwt.AccountClaims](string(raw))
-		if !ok || uac.Subject != subject {
-			continue
-		}
-		ac, err := s.DecodeAccountClaims(string(raw))
-		if err != nil {
-			return name, nil, fmt.Errorf("existing account %q (%s) could not be verified: %w", name, subject, err)
-		}
-		return name, ac, nil
-	}
-	return "", nil, nil
-}
-
 func (p *ImportAccount) Run(ctx ActionCtx) (store.Status, error) {
 	r := store.NewDetailedReport(true)
 	s := ctx.StoreCtx().Store
@@ -241,12 +217,8 @@ func (p *ImportAccount) Run(ctx ActionCtx) (store.Status, error) {
 		}
 		existingAccount = old
 	}
-	existingNameBySubj, existingBySubj, err := findAccountBySubject(s, claim.Subject)
-	if err != nil {
-		r.AddError("failed checking existing account %q: %v", claim.Subject, err)
-		return r, nil
-	}
-	if existingBySubj != nil {
+	existingNameBySubj, existingBySubj, found := s.AccountByID(claim.Subject)
+	if found {
 		if existingNameBySubj != claim.Name {
 			r.AddError("account with subject %s already exists under name %q; refusing duplicate display name %q",
 				claim.Subject, existingNameBySubj, claim.Name)

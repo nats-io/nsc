@@ -23,6 +23,7 @@ import (
 	cli "github.com/nats-io/cliprompts/v2"
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
 	"github.com/nats-io/nsc/v2/cmd/store"
 	"github.com/nats-io/nsc/v2/internal/fips"
 	"github.com/spf13/cobra"
@@ -80,10 +81,11 @@ func (j *PullJob) Token(s *store.Store) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	token = strings.TrimSpace(token)
 	j.PullStatus.Data = []byte(token)
-	c, err := s.DecodeClaim(token, "")
-	if err != nil {
-		return "", err
+	c, ok := store.UnverifiedClaims[jwt.Claims](token)
+	if !ok {
+		return "", errors.New("unable to parse the token")
 	}
 	switch c.(type) {
 	case *jwt.AccountClaims, *jwt.OperatorClaims:
@@ -213,7 +215,7 @@ func (p *PullParams) setupJobs(ctx ActionCtx) error {
 
 func (p *PullParams) maybeStoreJWT(ctx ActionCtx, sub *store.Report, token string, expected jwt.Claims, packSubject string) {
 	s := ctx.StoreCtx().Store
-	remoteClaim, err := s.DecodeClaim(token, "")
+	ut, err := jwt.ParseUnverified(strings.TrimSpace(token))
 	if err != nil {
 		sub.AddError("error decoding remote token: %v %s", err, token)
 		return
@@ -221,6 +223,24 @@ func (p *PullParams) maybeStoreJWT(ctx ActionCtx, sub *store.Report, token strin
 	op, oerr := s.ReadOperatorClaim()
 	if oerr != nil {
 		sub.AddError("error reading local operator claim: %v", oerr)
+		return
+	}
+	remoteClaim, err := store.VerifyToken(ut, s.IssuerResolver(ut, ""))
+	switch {
+	case err == nil:
+	case !errors.Is(err, jwt.ErrIssuerKeyRequired):
+		sub.AddError("error decoding remote token: %v %s", err, token)
+		return
+	case ut.Type() != jwt.AccountClaim:
+		// an operator signs itself, an issuer that isn't one of its own keys
+		// is never right
+		sub.AddError("%s %q: signature not verified - issuer %q is not a key of the operator",
+			ut.Type(), ut.UnverifiedClaims().Claims().Name, ut.Issuer())
+		return
+	default:
+		// a post-quantum account whose issuer the local operator JWT doesn't
+		// have can't be verified at all
+		p.refuseUnknownSigner(sub, s, op, ut.UnverifiedClaims().Claims().Name, ut.Issuer())
 		return
 	}
 	switch rc := remoteClaim.(type) {
@@ -239,6 +259,9 @@ func (p *PullParams) maybeStoreJWT(ctx ActionCtx, sub *store.Report, token strin
 			sub.AddError("pulled operator subject %q does not match local operator %q", rc.Subject, op.Subject)
 			return
 		}
+		if msg := operatorSignerWarning(rc); msg != "" {
+			sub.AddWarning("%s", msg)
+		}
 	case *jwt.AccountClaims:
 		if expected != nil {
 			expAC, ok := expected.(*jwt.AccountClaims)
@@ -256,7 +279,9 @@ func (p *PullParams) maybeStoreJWT(ctx ActionCtx, sub *store.Report, token strin
 			return
 		}
 		if !op.DidSign(rc) {
-			sub.AddError("pulled account %q is not signed by local operator %q", rc.Name, op.Name)
+			// an ed25519 account verifies on its own, but its issuer may still
+			// be a key the local operator JWT doesn't have
+			p.refuseUnknownSigner(sub, s, op, rc.Name, rc.Issuer)
 			return
 		}
 	default:
@@ -284,6 +309,29 @@ func (p *PullParams) maybeStoreJWT(ctx ActionCtx, sub *store.Report, token strin
 	if sub.OK() {
 		sub.Label = fmt.Sprintf("pulled %q from the account server", cd.Name)
 	}
+}
+
+// refuseUnknownSigner refuses an account its local operator didn't sign. When
+// the issuer is an operator key, the operator most likely changed its signing
+// keys, so it says how to update the operator JWT; for every key type alike.
+func (p *PullParams) refuseUnknownSigner(sub *store.Report, s *store.Store, op *jwt.OperatorClaims, name, issuer string) {
+	if !store.IsPublicKey(nkeys.PrefixByteOperator, issuer) {
+		sub.AddError("pulled account %q is not signed by local operator %q", name, op.Name)
+		return
+	}
+	msg := fmt.Sprintf("account %q is signed by a key the local operator JWT doesn't have.\n"+
+		"the operator's signing keys have changed: you'll need to update the\n"+
+		"operator JWT and possibly refresh all the accounts in your workspace.\n"+
+		"before doing this, make a backup of your environment, then ", name)
+	// pull --all already fetched the operator from an account server, and a
+	// nats-resolver doesn't serve it: either way it comes from its owner
+	if p.All || IsResolverURL(op.AccountServerURL) {
+		msg += fmt.Sprintf("get the current operator JWT\nfrom the operator's owner, copy it to %s, and run:\n\n  nsc pull --all",
+			AbbrevHomePaths(s.Resolve(store.JwtName(s.GetName()))))
+	} else {
+		msg += "run:\n\n  nsc pull --all"
+	}
+	sub.AddError("%s", msg)
 }
 
 func (p *PullParams) Run(ctx ActionCtx) (store.Status, error) {
