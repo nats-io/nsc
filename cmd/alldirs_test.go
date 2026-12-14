@@ -112,6 +112,21 @@ func TestAllDirsFlatLayoutMoveConflicts(t *testing.T) {
 	}
 }
 
+func TestAllDirsPartlyConvertedKeystore(t *testing.T) {
+	// keys/ already has the new layout but an old creds/ is still next to
+	// it: moving keys/ would nest it in keys/keys/keys
+	for _, n := range []string{"keys", "creds"} {
+		d := MakeTempDir(t)
+		require.NoError(t, os.MkdirAll(filepath.Join(d, "keys", n, "O"), 0o700))
+		require.NoError(t, os.MkdirAll(filepath.Join(d, "creds", "O", "A"), 0o700))
+		_, _, _, err := allDirs(d)
+		require.ErrorContains(t, err, "can't be converted with moves", n)
+		require.ErrorContains(t, err, filepath.Join(d, "keys", n), n)
+		require.NotContains(t, err.Error(), "mv ", n)
+		require.DirExists(t, filepath.Join(d, "keys", n, "O"), n)
+	}
+}
+
 func TestAllDirsKeystoreOnlyFlat(t *testing.T) {
 	// old -H dir with keys but no operator yet (e.g. after a failed add)
 	d := MakeTempDir(t)

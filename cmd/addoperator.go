@@ -312,7 +312,7 @@ func (p *AddOperatorParams) Run(ctx ActionCtx) (store.Status, error) {
 			}
 		}
 		if s, err = store.CreateStore(p.name, GetConfig().StoreRoot, operator); err != nil && generated {
-			pk, perr := p.signerKP.PublicKey()
+			pk, perr := p.signerKP.ID()
 			if perr == nil {
 				perr = ks.Remove(pk)
 			}

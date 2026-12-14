@@ -329,6 +329,15 @@ func flatAllDirsMoves(d, stores, keys string) ([]string, error) {
 	if flatKeys && exists(tmp) {
 		conflicts = append(conflicts, fmt.Sprintf("%#q already exists", tmp))
 	}
+	// keys/ already in the new layout: it is partly converted, and moving it
+	// would nest the keystore inside itself
+	if flatKeys {
+		for _, n := range []string{store.KeysDir, store.CredsDir} {
+			if t := filepath.Join(keys, n); exists(t) {
+				conflicts = append(conflicts, fmt.Sprintf("%#q already exists", t))
+			}
+		}
+	}
 	if len(conflicts) > 0 {
 		return nil, fmt.Errorf("it can't be converted with moves - %s; rename or move them, then run again", strings.Join(conflicts, ", "))
 	}
