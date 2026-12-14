@@ -522,3 +522,63 @@ func TestInfo_String(t *testing.T) {
 	require.Contains(t, s, `"kind":"Operator"`)
 	require.Contains(t, s, `"version":"1"`)
 }
+
+func TestCheckOperatorDir(t *testing.T) {
+	d := t.TempDir()
+	old := KeyStorePath
+	defer func() { KeyStorePath = old }()
+
+	// store and keystore in one directory
+	KeyStorePath = d
+	require.NoError(t, CheckOperatorDir(filepath.Join(d, "O")))
+	require.Error(t, CheckOperatorDir(filepath.Join(d, KeysDir)))
+	require.Error(t, CheckOperatorDir(filepath.Join(d, CredsDir)))
+
+	// keystore nested in the store directory
+	KeyStorePath = filepath.Join(d, "keys")
+	require.Error(t, CheckOperatorDir(filepath.Join(d, "keys")))
+	require.NoError(t, CheckOperatorDir(filepath.Join(d, "creds")))
+
+	// store root inside the keystore's keys or creds tree
+	KeyStorePath = filepath.Join(d, "vault")
+	require.Error(t, CheckOperatorDir(filepath.Join(d, "vault", KeysDir, "O")))
+	require.Error(t, CheckOperatorDir(filepath.Join(d, "vault", CredsDir, "O")))
+
+	// separate
+	require.NoError(t, CheckOperatorDir(filepath.Join(d, "stores", "keys")))
+}
+
+func TestRemoveCreatedKeepsOtherFiles(t *testing.T) {
+	write := func(root string) {
+		require.NoError(t, os.MkdirAll(filepath.Join(root, Accounts), 0o700))
+		for _, n := range []string{JwtName("O"), NSCFile} {
+			require.NoError(t, os.WriteFile(filepath.Join(root, n), []byte("x"), 0o600))
+		}
+	}
+
+	// made by CreateStore and nothing else in it: all gone
+	root := filepath.Join(t.TempDir(), "O")
+	write(root)
+	removeCreated(root, true, "O")
+	require.NoDirExists(t, root)
+
+	// a file someone else put there stays, and so does the directory
+	root = filepath.Join(t.TempDir(), "O")
+	write(root)
+	require.NoError(t, os.WriteFile(filepath.Join(root, Accounts, "mine"), []byte("x"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "notes"), []byte("x"), 0o600))
+	removeCreated(root, true, "O")
+	require.FileExists(t, filepath.Join(root, Accounts, "mine"))
+	require.FileExists(t, filepath.Join(root, "notes"))
+	require.NoFileExists(t, filepath.Join(root, JwtName("O")))
+	require.NoFileExists(t, filepath.Join(root, NSCFile))
+
+	// a directory that was already there is kept
+	root = filepath.Join(t.TempDir(), "O")
+	write(root)
+	removeCreated(root, false, "O")
+	require.DirExists(t, root)
+	entries, err := os.ReadDir(root)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+}

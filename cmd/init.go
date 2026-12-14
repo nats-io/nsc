@@ -53,12 +53,8 @@ func createInitCmd() *cobra.Command {
 		},
 	}
 
-	sr := GetConfig().StoreRoot
-	if sr == "" {
-		sr = AbbrevHomePaths(home.NscDataHome(home.StoresSubDirName))
-	}
-
-	cmd.Flags().StringVarP(&params.Dir, "dir", "d", sr, "directory where the operator directory will be created")
+	// no default here: the store root is only known once --data-dir/-H are parsed
+	cmd.Flags().StringVarP(&params.Dir, "dir", "d", "", "directory where the operator directory will be created (default the current store directory)")
 	cmd.Flags().StringVarP(&params.Name, "name", "n", "", "name used for the operator, account and user")
 	cmd.Flags().StringVarP(&params.AccountServerURL, "url", "u", "", "operator account server url")
 	cmd.Flags().StringVarP(&params.ManagedOperatorName, "remote-operator", "o", "", "remote well-known operator")
@@ -123,6 +119,12 @@ func (p *InitCmdParams) init(cmd *cobra.Command) error {
 		if err != nil {
 			return err
 		}
+	}
+	if p.Dir == "" {
+		p.Dir = tc.StoreRoot
+	}
+	if p.Dir == "" {
+		p.Dir = home.NscDataHome(home.StoresSubDirName)
 	}
 	p.Dir, err = Expand(p.Dir)
 	if err != nil {
