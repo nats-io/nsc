@@ -273,7 +273,7 @@ func (p *EditOperatorParams) Validate(ctx ActionCtx) error {
 	}
 	if p.resign && !p.resignWithKey {
 		// the operator is self-signed: a refresh signs with its identity key
-		kp, err := issuerKeyForResign(ctx, fmt.Sprintf("operator %q", p.claim.Name), p.claim.Subject)
+		kp, err := issuerKeyForResign(ctx, "re-sign", fmt.Sprintf("operator %q", p.claim.Name), p.claim.Subject, resignHint)
 		if err != nil {
 			return err
 		}
