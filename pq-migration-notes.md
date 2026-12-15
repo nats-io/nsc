@@ -427,22 +427,22 @@ and the old identity key is a signing key:
 For each Ed25519 scoped signing key, add a post-quantum copy with the same scope:
 
 ```
-nsc edit signing-key -a <account> --sk <old scoped key> --copy --alg mldsa44
+nsc edit signing-key -a <account> --copy <old scoped key or role> --role <new role> --alg mldsa44
 ```
 
-The copy gets the same permissions, limits, description and role. For unscoped
+The copy gets the same permissions, limits and description. For unscoped
 signing keys, add a new one:
 
 ```
 nsc edit account -n <account> --sk generate --alg mldsa44
 ```
 
-A copy shares its source's role. `-K <role>` picks the post-quantum key first and
-warns which keys it passed over; editing a scope by a role two keys hold is
-refused, so name the key.
+A role names one signing key, so the copy needs a role no other key uses
+(`--role`); here `svc` is copied as `svc-pq`. Where a role is held by several keys
+(possible through plain edits), `-K <role>` and `--sk <role>` are refused: pass
+the key's public key or ID instead.
 
-After this step, the scoped key has a post-quantum copy with the same role and
-template:
+After this step, the scoped key has a post-quantum copy with the same template:
 
 <details><summary>account A JWT</summary>
 
@@ -488,7 +488,7 @@ template:
       {
         "kind": "user_scope",
         "key": "APQ2BL…ZGOA",
-        "role": "svc",
+        "role": "svc-pq",
         "template": {
           "pub": {
             "allow": [
@@ -522,10 +522,12 @@ template:
 nsc edit user -a <account> -n <user> --resign -K <account pq key or role>
 ```
 
-The user keeps its key; its JWT is now signed by a post-quantum key. The scope
-rules hold: a user signed by a scoped key must be re-signed with a scoped key
-(the post-quantum copy from step 4), and a user with its own permissions can't
-move to a scoped key.
+The user keeps its key; its JWT is now signed by a post-quantum key. Re-sign a
+user signed by a scoped key with its post-quantum copy from step 4 (for example
+`-K svc-pq`), so it keeps the same scope. A user with its own permissions can't
+move to a scoped key. Moving a scoped user to an unscoped key is allowed, but
+nsc warns: the scope no longer applies, and a user with no permissions of its
+own gets full access to the account.
 
 nsc rewrites the user's creds file. Distribute it. The old JWT stays valid as
 long as its signer is still a key of the account, so clients can switch over
@@ -721,7 +723,7 @@ After this step, only ML-DSA keys are left:
       {
         "kind": "user_scope",
         "key": "APQ2BL…ZGOA",
-        "role": "svc",
+        "role": "svc-pq",
         "template": {
           "pub": {
             "allow": [
