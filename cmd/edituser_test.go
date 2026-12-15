@@ -575,3 +575,59 @@ func Test_EditUserConnectionDeleteCase(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, claim.AllowedConnectionTypes, 0)
 }
+
+func Test_EditUserScopedToUnscopedSigner(t *testing.T) {
+	ts := NewTestStore(t, "O")
+	defer ts.Done(t)
+	ts.AddAccount(t, "A")
+
+	_, err := ExecuteCmd(createEditAccount(), "--name", "A", "--sk", "generate")
+	require.NoError(t, err)
+	ac, err := ts.Store.ReadAccountClaim("A")
+	require.NoError(t, err)
+	require.Len(t, ac.SigningKeys, 1)
+	var scoped string
+	for k := range ac.SigningKeys {
+		scoped = k
+	}
+	_, err = ExecuteCmd(createEditSkopedSkCmd(), "--account", "A", "--sk", scoped, "--subs", "5", "--role", "r")
+	require.NoError(t, err)
+
+	_, err = ExecuteCmd(createEditAccount(), "--name", "A", "--sk", "generate")
+	require.NoError(t, err)
+	ac, err = ts.Store.ReadAccountClaim("A")
+	require.NoError(t, err)
+	var unscoped string
+	for k := range ac.SigningKeys {
+		if k != scoped {
+			unscoped = k
+		}
+	}
+	require.NotEmpty(t, unscoped)
+
+	_, err = ExecuteCmd(HoistRootFlags(CreateAddUserCmd()), "--account", "A", "--name", "S", "-K", "r")
+	require.NoError(t, err)
+
+	// an edit that doesn't set permissions can't move the user to an unscoped key
+	for _, k := range []string{ac.Subject, unscoped} {
+		out, err := ExecuteCmd(HoistRootFlags(createEditUserCmd()), "--account", "A", "--name", "S", "--tag", "x", "-K", k)
+		require.Error(t, err)
+		require.Contains(t, out.Err, "full access to the account")
+		uc, err := ts.Store.ReadUserClaim("A", "S")
+		require.NoError(t, err)
+		require.Equal(t, store.CanonicalKeyID(scoped), uc.Issuer)
+		require.Empty(t, uc.Tags)
+	}
+
+	// an edit with the scoped key is fine
+	_, err = ExecuteCmd(HoistRootFlags(createEditUserCmd()), "--account", "A", "--name", "S", "--tag", "x", "-K", "r")
+	require.NoError(t, err)
+
+	// setting permissions explicitly with the unscoped key is allowed
+	_, err = ExecuteCmd(HoistRootFlags(createEditUserCmd()), "--account", "A", "--name", "S", "--allow-pub", "foo", "-K", unscoped)
+	require.NoError(t, err)
+	uc, err := ts.Store.ReadUserClaim("A", "S")
+	require.NoError(t, err)
+	require.Equal(t, store.CanonicalKeyID(unscoped), uc.Issuer)
+	require.Equal(t, jwt.StringList{"foo"}, uc.Pub.Allow)
+}

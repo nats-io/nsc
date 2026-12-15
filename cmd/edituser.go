@@ -90,6 +90,7 @@ type EditUserParams struct {
 	name          string
 	token         string
 	credsFilePath string
+	oldIssuer     string
 	UserPermissionLimits
 }
 
@@ -166,6 +167,7 @@ func (p *EditUserParams) Load(ctx ActionCtx) error {
 	if err != nil {
 		return err
 	}
+	p.oldIssuer = p.claim.Issuer
 
 	// if the JWT has an allowed connection type in lowercase fix it
 	for i, v := range p.claim.UserPermissionLimits.AllowedConnectionTypes {
@@ -259,6 +261,11 @@ func (p *EditUserParams) Run(ctx ActionCtx) (store.Status, error) {
 		p.claim.IssuerAccount = ""
 	}
 
+	if err := checkUserScopeDowngrade(ac, p.oldIssuer, p.signerKP, p.claim); err != nil {
+		r.AddFromError(err)
+		r.AddWarning("user was NOT edited as the edits conflict with signing key scope")
+		return r, err
+	}
 	if err := checkUserForScope(ctx, p.AccountContextParams.Name, p.signerKP, p.claim); err != nil {
 		r.AddFromError(err)
 		r.AddWarning("user was NOT edited as the edits conflict with signing key scope")
@@ -531,4 +538,39 @@ func (p *UserPermissionLimits) Run(ctx ActionCtx, claim *jwt.UserPermissionLimit
 	}
 
 	return r, nil
+}
+
+// signerIsScoped reports whether key is a scoped signing key of the account.
+func signerIsScoped(ac *jwt.AccountClaims, key string) bool {
+	s, ok := ac.SigningKeys.GetScope(key)
+	return ok && s != nil
+}
+
+// checkUserScopeDowngrade refuses to move a user from a scoped signer to an
+// unscoped one when the user's claims are empty: a scoped user carries no
+// permissions or limits of its own, and empty claims signed by an unscoped key
+// mean full access to the account. A user whose issuer is no longer a key of
+// the account and whose claims are empty counts as scoped. oldIssuer is the
+// issuer of the user before the edit, uc the claims after it.
+func checkUserScopeDowngrade(ac *jwt.AccountClaims, oldIssuer string, signer nkeys.KeyPair, uc *jwt.UserClaims) error {
+	newID, err := signer.ID()
+	if err != nil {
+		return err
+	}
+	if signerIsScoped(ac, newID) || !uc.HasEmptyPermissions() {
+		return nil
+	}
+	oldID := store.CanonicalKeyID(oldIssuer)
+	if oldID == newID {
+		return nil
+	}
+	if !signerIsScoped(ac, oldID) {
+		known := oldID == ac.Subject || oldID == ac.PrincipalID() || ac.SigningKeys.Contains(oldID)
+		if known {
+			// unscoped -> unscoped
+			return nil
+		}
+	}
+	return fmt.Errorf("user %q is scoped by its signer %q; signing it with the unscoped key %q would grant it full access to the account - "+
+		"set its permissions explicitly in an edit that signs with the unscoped key, or re-create the user", uc.Name, oldID, newID)
 }
