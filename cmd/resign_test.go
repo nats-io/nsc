@@ -295,18 +295,21 @@ func Test_EditUserResignScopeRules(t *testing.T) {
 	require.NoError(t, err)
 	ts.AddUser(t, "A", "N")
 
-	// scoped -> unscoped is refused, for the principal and for an unscoped signing key
-	for _, k := range []string{ac.Subject, unscoped} {
-		out, err := ExecuteCmd(HoistRootFlags(createEditUserCmd()), "--account", "A", "--name", "S", "--resign", "-K", k)
-		require.Error(t, err)
-		require.Contains(t, out.Err, "full access to the account")
-		uc, err := ts.Store.ReadUserClaim("A", "S")
-		require.NoError(t, err)
-		require.Equal(t, store.CanonicalKeyID(scoped), uc.Issuer)
-	}
 	// scoped -> scoped refresh is fine
 	_, err = ExecuteCmd(createEditUserCmd(), "--account", "A", "--name", "S", "--resign")
 	require.NoError(t, err)
+
+	// scoped -> unscoped is allowed with a warning, for the principal and for an unscoped signing key
+	for _, k := range []string{ac.Subject, unscoped} {
+		_, err = ExecuteCmd(HoistRootFlags(createEditUserCmd()), "--account", "A", "--name", "S", "--resign", "-K", "r")
+		require.NoError(t, err)
+		out, err := ExecuteCmd(HoistRootFlags(createEditUserCmd()), "--account", "A", "--name", "S", "--resign", "-K", k)
+		require.NoError(t, err)
+		require.Contains(t, out.Out+out.Err, "full access to the account")
+		uc, err := ts.Store.ReadUserClaim("A", "S")
+		require.NoError(t, err)
+		require.Equal(t, store.CanonicalKeyID(k), uc.Issuer)
+	}
 
 	// unscoped user with default permissions -> scoped key is refused by the existing check
 	out, err := ExecuteCmd(HoistRootFlags(createEditUserCmd()), "--account", "A", "--name", "N", "--resign", "-K", scoped)
@@ -333,14 +336,15 @@ func Test_EditUserResignUnknownIssuerCountsAsScoped(t *testing.T) {
 	ac, err := ts.Store.ReadAccountClaim("A")
 	require.NoError(t, err)
 
-	out, err := ExecuteCmd(HoistRootFlags(createEditUserCmd()), "--account", "A", "--name", "S", "--resign", "-K", ac.Subject)
-	require.Error(t, err)
-	require.Contains(t, out.Err, "full access to the account")
-
-	// a refresh with the removed key is refused too
+	// a refresh with the removed key is refused
 	_, err = ExecuteCmd(createEditUserCmd(), "--account", "A", "--name", "S", "--resign")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "-K")
+
+	// moving it to an unscoped key is allowed, with a warning
+	out, err := ExecuteCmd(HoistRootFlags(createEditUserCmd()), "--account", "A", "--name", "S", "--resign", "-K", ac.Subject)
+	require.NoError(t, err)
+	require.Contains(t, out.Out+out.Err, "full access to the account")
 }
 
 func Test_EditUserResignRevoked(t *testing.T) {

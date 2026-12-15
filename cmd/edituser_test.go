@@ -608,25 +608,28 @@ func Test_EditUserScopedToUnscopedSigner(t *testing.T) {
 	_, err = ExecuteCmd(HoistRootFlags(CreateAddUserCmd()), "--account", "A", "--name", "S", "-K", "r")
 	require.NoError(t, err)
 
-	// an edit that doesn't set permissions can't move the user to an unscoped key
-	for _, k := range []string{ac.Subject, unscoped} {
-		out, err := ExecuteCmd(HoistRootFlags(createEditUserCmd()), "--account", "A", "--name", "S", "--tag", "x", "-K", k)
-		require.Error(t, err)
-		require.Contains(t, out.Err, "full access to the account")
-		uc, err := ts.Store.ReadUserClaim("A", "S")
-		require.NoError(t, err)
-		require.Equal(t, store.CanonicalKeyID(scoped), uc.Issuer)
-		require.Empty(t, uc.Tags)
-	}
-
-	// an edit with the scoped key is fine
-	_, err = ExecuteCmd(HoistRootFlags(createEditUserCmd()), "--account", "A", "--name", "S", "--tag", "x", "-K", "r")
+	// an edit with the scoped key keeps it scoped
+	out, err := ExecuteCmd(HoistRootFlags(createEditUserCmd()), "--account", "A", "--name", "S", "--tag", "x", "-K", "r")
 	require.NoError(t, err)
+	require.NotContains(t, out.Out+out.Err, "was scoped")
 
-	// setting permissions explicitly with the unscoped key is allowed
-	_, err = ExecuteCmd(HoistRootFlags(createEditUserCmd()), "--account", "A", "--name", "S", "--allow-pub", "foo", "-K", unscoped)
+	// moving to a non-scoped signing key with no permissions is allowed, with a warning
+	out, err = ExecuteCmd(HoistRootFlags(createEditUserCmd()), "--account", "A", "--name", "S", "--tag", "y", "-K", unscoped)
 	require.NoError(t, err)
+	require.Contains(t, out.Out+out.Err, "full access to the account")
 	uc, err := ts.Store.ReadUserClaim("A", "S")
+	require.NoError(t, err)
+	require.Equal(t, store.CanonicalKeyID(unscoped), uc.Issuer)
+	require.True(t, uc.HasEmptyPermissions())
+
+	// back to the scoped key, then to an unscoped key with permissions
+	_, err = ExecuteCmd(HoistRootFlags(createEditUserCmd()), "--account", "A", "--name", "S", "-K", "r", "--rm-tag", "x")
+	require.NoError(t, err)
+	// setting permissions explicitly with the unscoped key is allowed
+	out, err = ExecuteCmd(HoistRootFlags(createEditUserCmd()), "--account", "A", "--name", "S", "--allow-pub", "foo", "-K", unscoped)
+	require.NoError(t, err)
+	require.Contains(t, out.Out+out.Err, "its own permissions apply instead of the scope")
+	uc, err = ts.Store.ReadUserClaim("A", "S")
 	require.NoError(t, err)
 	require.Equal(t, store.CanonicalKeyID(unscoped), uc.Issuer)
 	require.Equal(t, jwt.StringList{"foo"}, uc.Pub.Allow)

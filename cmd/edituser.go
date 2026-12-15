@@ -295,10 +295,12 @@ func (p *EditUserParams) Run(ctx ActionCtx) (store.Status, error) {
 		p.claim.IssuerAccount = ""
 	}
 
-	if err := checkUserScopeDowngrade(ac, p.oldIssuer, p.signerKP, p.claim); err != nil {
-		r.AddFromError(err)
-		r.AddWarning("user was NOT edited as the edits conflict with signing key scope")
-		return r, err
+	warning, err := userScopeDowngradeWarning(ac, p.oldIssuer, p.signerKP, p.claim)
+	if err != nil {
+		return nil, err
+	}
+	if warning != "" {
+		r.AddWarning("%s", warning)
 	}
 	if err := checkUserForScope(ctx, p.AccountContextParams.Name, p.signerKP, p.claim); err != nil {
 		r.AddFromError(err)
@@ -583,31 +585,33 @@ func signerIsScoped(ac *jwt.AccountClaims, key string) bool {
 	return ok && s != nil
 }
 
-// checkUserScopeDowngrade refuses to move a user from a scoped signer to an
-// unscoped one when the user's claims are empty: a scoped user carries no
-// permissions or limits of its own, and empty claims signed by an unscoped key
-// mean full access to the account. A user whose issuer is no longer a key of
-// the account and whose claims are empty counts as scoped. oldIssuer is the
-// issuer of the user before the edit, uc the claims after it.
-func checkUserScopeDowngrade(ac *jwt.AccountClaims, oldIssuer string, signer nkeys.KeyPair, uc *jwt.UserClaims) error {
+// userScopeDowngradeWarning returns a warning when a user moves from a scoped
+// signer to an unscoped one. The move is allowed: the scope belongs to the
+// signer, so after it the user's own claims decide its access, and empty
+// claims mean full access to the account. A user whose issuer is no longer a
+// key of the account and whose claims are empty counts as scoped. oldIssuer is
+// the issuer of the user before the edit, uc the claims after it.
+func userScopeDowngradeWarning(ac *jwt.AccountClaims, oldIssuer string, signer nkeys.KeyPair, uc *jwt.UserClaims) (string, error) {
 	newID, err := signer.ID()
 	if err != nil {
-		return err
-	}
-	if signerIsScoped(ac, newID) || !uc.HasEmptyPermissions() {
-		return nil
+		return "", err
 	}
 	oldID := store.CanonicalKeyID(oldIssuer)
-	if oldID == newID {
-		return nil
+	if signerIsScoped(ac, newID) || oldID == newID {
+		return "", nil
 	}
+	empty := uc.HasEmptyPermissions()
 	if !signerIsScoped(ac, oldID) {
 		known := oldID == ac.Subject || oldID == ac.PrincipalID() || ac.SigningKeys.Contains(oldID)
-		if known {
+		if known || !empty {
 			// unscoped -> unscoped
-			return nil
+			return "", nil
 		}
 	}
-	return fmt.Errorf("user %q is scoped by its signer %q; signing it with the unscoped key %q would grant it full access to the account - "+
-		"set its permissions explicitly in an edit that signs with the unscoped key, or re-create the user", uc.Name, oldID, newID)
+	if empty {
+		return fmt.Sprintf("user %q was scoped by its signer %q; it is now signed by the unscoped key %q and has no permissions of its own, so it has full access to the account",
+			uc.Name, oldID, newID), nil
+	}
+	return fmt.Sprintf("user %q was scoped by its signer %q; it is now signed by the unscoped key %q, so its own permissions apply instead of the scope",
+		uc.Name, oldID, newID), nil
 }
