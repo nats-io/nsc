@@ -85,25 +85,133 @@ Re-signing is available as `nsc edit account --resign` and
 
 ### The JWTs in this guide
 
-Each step below ends with the JWT fields it changes, using an operator O, an
-account A with a scoped signing key (role `svc`), a user `u` signed by A's
-principal key and a user `s` signed by the scoped key. Keys are shown by name:
+Each step below ends with the decoded JWTs it changes (header, then payload),
+from a store with an operator O, an account A with a scoped signing key (role
+`svc`), a user `u` signed by A's principal key and a user `s` signed by the
+scoped key. Keys are shortened to their first six and last four characters.
+An ML-DSA public key is about 2,100 characters, so `sub` and `iss` hold a short
+ID derived from it (`OPQ2…`, `APQ2…`, `UPQ2…`), and `public_key` and
+`signing_keys` hold the full key.
 
-- `O-ed`, `A-ed`, `u-ed`, `s-ed`: the original Ed25519 identity keys;
-  `O-ed-sk`, `A-ed-svc`: the original signing keys.
-- `O-pq`, `A-pq`, …: ML-DSA keys. An ML-DSA public key is about 2,100
-  characters, so a JWT uses a short ID derived from it (`O-pq-id`) in `sub`
-  and `iss`, and the full key in `public_key` and `signing_keys`.
+Before the migration, every JWT is signed with Ed25519:
 
-Before the migration (every JWT is signed with Ed25519):
+<details><summary>operator O JWT</summary>
 
+```json
+{"typ": "JWT", "alg": "ed25519-nkey"}
+{
+  "jti": "5GXCZU…RYQQ",
+  "iat": 1797364066,
+  "iss": "OB2KRE…CQIU",
+  "name": "O",
+  "sub": "OB2KRE…CQIU",
+  "nats": {
+    "signing_keys": [
+      "OBD5UV…XAZI"
+    ],
+    "type": "operator",
+    "version": 2
+  }
+}
 ```
-O  {"sub": "O-ed", "iss": "O-ed", "nats": {"signing_keys": ["O-ed-sk"]}}
-A  {"sub": "A-ed", "iss": "O-ed", "nats": {"signing_keys": [
-     {"kind": "user_scope", "key": "A-ed-svc", "role": "svc", "template": {…}}]}}
-u  {"sub": "u-ed", "iss": "A-ed"}
-s  {"sub": "s-ed", "iss": "A-ed-svc", "nats": {"issuer_account": "A-ed"}}
+
+</details>
+
+<details><summary>account A JWT</summary>
+
+```json
+{"typ": "JWT", "alg": "ed25519-nkey"}
+{
+  "jti": "ZAVTD3…ZFWA",
+  "iat": 1797364066,
+  "iss": "OB2KRE…CQIU",
+  "name": "A",
+  "sub": "ACKMFA…DDQI",
+  "nats": {
+    "limits": {
+      "subs": -1,
+      "data": -1,
+      "payload": -1,
+      "imports": -1,
+      "exports": -1,
+      "wildcards": true,
+      "conn": -1,
+      "leaf": -1
+    },
+    "signing_keys": [
+      {
+        "kind": "user_scope",
+        "key": "AA3F2H…SJ4Q",
+        "role": "svc",
+        "template": {
+          "pub": {
+            "allow": [
+              "a.>"
+            ]
+          },
+          "sub": {}
+        },
+        "description": ""
+      }
+    ],
+    "default_permissions": {
+      "pub": {},
+      "sub": {}
+    },
+    "authorization": {},
+    "type": "account",
+    "version": 2
+  }
+}
 ```
+
+</details>
+
+<details><summary>user u JWT</summary>
+
+```json
+{"typ": "JWT", "alg": "ed25519-nkey"}
+{
+  "jti": "APC25P…XYCA",
+  "iat": 1797364066,
+  "iss": "ACKMFA…DDQI",
+  "name": "u",
+  "sub": "UBQ2U4…WV7C",
+  "nats": {
+    "pub": {},
+    "sub": {},
+    "subs": -1,
+    "data": -1,
+    "payload": -1,
+    "type": "user",
+    "version": 2
+  }
+}
+```
+
+</details>
+
+<details><summary>user s JWT</summary>
+
+```json
+{"typ": "JWT", "alg": "ed25519-nkey"}
+{
+  "jti": "W7ILQG…BAFQ",
+  "iat": 1797364066,
+  "iss": "AA3F2H…SJ4Q",
+  "name": "s",
+  "sub": "UCQDIW…7JYX",
+  "nats": {
+    "pub": {},
+    "sub": {},
+    "issuer_account": "ACKMFA…DDQI",
+    "type": "user",
+    "version": 2
+  }
+}
+```
+
+</details>
 
 ## Step 1: the operator
 
@@ -129,10 +237,30 @@ restart; a configuration reload refuses it.
 After this step, the operator JWT is signed with ML-DSA and has a new ID; the
 old identity key and the new signing key are both signing keys:
 
+<details><summary>operator O JWT</summary>
+
+```json
+{"typ": "JWT", "alg": "ML-DSA-44"}
+{
+  "jti": "IVRC6X…KDSQ",
+  "iat": 1797364066,
+  "iss": "OPQ2RV…NJ6Q",
+  "name": "O",
+  "sub": "OPQ2RV…NJ6Q",
+  "nats": {
+    "public_key": "OPQ2BC…P4IQ",
+    "signing_keys": [
+      "OBD5UV…XAZI",
+      "OB2KRE…CQIU",
+      "OPQ2AL…YR4Q"
+    ],
+    "type": "operator",
+    "version": 2
+  }
+}
 ```
-O  {"sub": "O-pq-id", "iss": "O-pq-id", "nats": {"public_key": "O-pq",
-     "signing_keys": ["O-ed-sk", "O-ed", "O-pq-sk"]}}
-```
+
+</details>
 
 ## Step 2: re-sign accounts with the post-quantum operator key
 
@@ -146,9 +274,58 @@ key unless the operator requires signing keys. Push each account JWT.
 
 After this step, only the issuer of the account changes:
 
+<details><summary>account A JWT</summary>
+
+```json
+{"typ": "JWT", "alg": "ML-DSA-44"}
+{
+  "jti": "S2R4C4…YTGQ",
+  "iat": 1797364066,
+  "iss": "OPQ2QS…H5LA",
+  "name": "A",
+  "sub": "ACKMFA…DDQI",
+  "nats": {
+    "limits": {
+      "subs": -1,
+      "data": -1,
+      "payload": -1,
+      "imports": -1,
+      "exports": -1,
+      "wildcards": true,
+      "conn": -1,
+      "leaf": -1
+    },
+    "signing_keys": [
+      {
+        "kind": "user_scope",
+        "key": "AA3F2H…SJ4Q",
+        "role": "svc",
+        "template": {
+          "pub": {
+            "allow": [
+              "a.>"
+            ]
+          },
+          "sub": {},
+          "subs": -1,
+          "data": -1,
+          "payload": -1
+        },
+        "description": ""
+      }
+    ],
+    "default_permissions": {
+      "pub": {},
+      "sub": {}
+    },
+    "authorization": {},
+    "type": "account",
+    "version": 2
+  }
+}
 ```
-A  {"sub": "A-ed", "iss": "O-pq-sk-id", …}
-```
+
+</details>
 
 ## Step 3: give accounts a post-quantum key
 
@@ -190,10 +367,60 @@ nsc reissue account -n <account> --request <account>-rotation.jwt [--convert-to-
 After this step, the account keeps its ID; the new key is its principal key,
 and the old identity key is a signing key:
 
+<details><summary>account A JWT</summary>
+
+```json
+{"typ": "JWT", "alg": "ML-DSA-44"}
+{
+  "jti": "S2R4C4…YTGQ",
+  "iat": 1797364066,
+  "iss": "OPQ2QS…H5LA",
+  "name": "A",
+  "sub": "ACKMFA…DDQI",
+  "nats": {
+    "public_key": "APQ2AE…O3IQ",
+    "limits": {
+      "subs": -1,
+      "data": -1,
+      "payload": -1,
+      "imports": -1,
+      "exports": -1,
+      "wildcards": true,
+      "conn": -1,
+      "leaf": -1
+    },
+    "signing_keys": [
+      {
+        "kind": "user_scope",
+        "key": "AA3F2H…SJ4Q",
+        "role": "svc",
+        "template": {
+          "pub": {
+            "allow": [
+              "a.>"
+            ]
+          },
+          "sub": {},
+          "subs": -1,
+          "data": -1,
+          "payload": -1
+        },
+        "description": ""
+      },
+      "ACKMFA…DDQI"
+    ],
+    "default_permissions": {
+      "pub": {},
+      "sub": {}
+    },
+    "authorization": {},
+    "type": "account",
+    "version": 2
+  }
+}
 ```
-A  {"sub": "A-ed", "iss": "O-pq-sk-id", "nats": {"public_key": "A-pq",
-     "signing_keys": ["A-ed", {"key": "A-ed-svc", "role": "svc", …}]}}
-```
+
+</details>
 
 ## Step 4: post-quantum account signing keys
 
@@ -217,11 +444,77 @@ refused, so name the key.
 After this step, the scoped key has a post-quantum copy with the same role and
 template:
 
+<details><summary>account A JWT</summary>
+
+```json
+{"typ": "JWT", "alg": "ML-DSA-44"}
+{
+  "jti": "S2R4C4…YTGQ",
+  "iat": 1797364066,
+  "iss": "OPQ2QS…H5LA",
+  "name": "A",
+  "sub": "ACKMFA…DDQI",
+  "nats": {
+    "public_key": "APQ2AE…O3IQ",
+    "limits": {
+      "subs": -1,
+      "data": -1,
+      "payload": -1,
+      "imports": -1,
+      "exports": -1,
+      "wildcards": true,
+      "conn": -1,
+      "leaf": -1
+    },
+    "signing_keys": [
+      {
+        "kind": "user_scope",
+        "key": "AA3F2H…SJ4Q",
+        "role": "svc",
+        "template": {
+          "pub": {
+            "allow": [
+              "a.>"
+            ]
+          },
+          "sub": {},
+          "subs": -1,
+          "data": -1,
+          "payload": -1
+        },
+        "description": ""
+      },
+      "ACKMFA…DDQI",
+      {
+        "kind": "user_scope",
+        "key": "APQ2BL…ZGOA",
+        "role": "svc",
+        "template": {
+          "pub": {
+            "allow": [
+              "a.>"
+            ]
+          },
+          "sub": {},
+          "subs": -1,
+          "data": -1,
+          "payload": -1
+        },
+        "description": ""
+      }
+    ],
+    "default_permissions": {
+      "pub": {},
+      "sub": {}
+    },
+    "authorization": {},
+    "type": "account",
+    "version": 2
+  }
+}
 ```
-A  {…, "signing_keys": ["A-ed",
-     {"kind": "user_scope", "key": "A-ed-svc", "role": "svc", "template": {…}},
-     {"kind": "user_scope", "key": "A-pq-svc", "role": "svc", "template": {…}}]}
-```
+
+</details>
 
 ## Step 5: re-sign users with post-quantum keys
 
@@ -241,10 +534,52 @@ at their own pace.
 After this step, only the issuers change. The account ID is no longer the key
 that signs, so every user names its account in `issuer_account`:
 
+<details><summary>user u JWT</summary>
+
+```json
+{"typ": "JWT", "alg": "ML-DSA-44"}
+{
+  "jti": "TQUMTT…XXFQ",
+  "iat": 1797364066,
+  "iss": "APQ2QY…XOTA",
+  "name": "u",
+  "sub": "UBQ2U4…WV7C",
+  "nats": {
+    "pub": {},
+    "sub": {},
+    "subs": -1,
+    "data": -1,
+    "payload": -1,
+    "issuer_account": "ACKMFA…DDQI",
+    "type": "user",
+    "version": 2
+  }
+}
 ```
-u  {"sub": "u-ed", "iss": "A-pq-id", "nats": {"issuer_account": "A-ed"}}
-s  {"sub": "s-ed", "iss": "A-pq-svc-id", "nats": {"issuer_account": "A-ed"}}
+
+</details>
+
+<details><summary>user s JWT</summary>
+
+```json
+{"typ": "JWT", "alg": "ML-DSA-44"}
+{
+  "jti": "UYGIOH…N54A",
+  "iat": 1797364066,
+  "iss": "APQ2RJ…L2LA",
+  "name": "s",
+  "sub": "UCQDIW…7JYX",
+  "nats": {
+    "pub": {},
+    "sub": {},
+    "issuer_account": "ACKMFA…DDQI",
+    "type": "user",
+    "version": 2
+  }
+}
 ```
+
+</details>
 
 ## Step 6: give users a post-quantum key (optional)
 
@@ -266,10 +601,54 @@ post-quantum user keys. Check client support first (see Client support).
 
 After this step, each user has an ML-DSA key and a new ID:
 
+<details><summary>user u JWT</summary>
+
+```json
+{"typ": "JWT", "alg": "ML-DSA-44"}
+{
+  "jti": "4DYORN…HA4Q",
+  "iat": 1797364066,
+  "iss": "APQ2QY…XOTA",
+  "name": "u",
+  "sub": "UPQ2RU…RPIA",
+  "nats": {
+    "pub": {},
+    "sub": {},
+    "subs": -1,
+    "data": -1,
+    "payload": -1,
+    "public_key": "UPQ2BU…W5CQ",
+    "issuer_account": "ACKMFA…DDQI",
+    "type": "user",
+    "version": 2
+  }
+}
 ```
-u  {"sub": "u-pq-id", "iss": "A-pq-id", "nats": {"public_key": "u-pq", "issuer_account": "A-ed"}}
-s  {"sub": "s-pq-id", "iss": "A-pq-svc-id", "nats": {"public_key": "s-pq", "issuer_account": "A-ed"}}
+
+</details>
+
+<details><summary>user s JWT</summary>
+
+```json
+{"typ": "JWT", "alg": "ML-DSA-44"}
+{
+  "jti": "V3U2RR…G4EA",
+  "iat": 1797364066,
+  "iss": "APQ2RJ…L2LA",
+  "name": "s",
+  "sub": "UPQ2QV…GBTA",
+  "nats": {
+    "pub": {},
+    "sub": {},
+    "public_key": "UPQ2BT…XWUQ",
+    "issuer_account": "ACKMFA…DDQI",
+    "type": "user",
+    "version": 2
+  }
+}
 ```
+
+</details>
 
 ## Step 7: remove the old Ed25519 keys
 
@@ -288,13 +667,89 @@ warns when accounts or users are still signed by a removed key; run
 
 After this step, only ML-DSA keys are left:
 
-```
-O  {"sub": "O-pq-id", "iss": "O-pq-id", "nats": {"public_key": "O-pq", "signing_keys": ["O-pq-sk"]}}
-A  {"sub": "A-ed", "iss": "O-pq-sk-id", "nats": {"public_key": "A-pq",
-     "signing_keys": [{"key": "A-pq-svc", "role": "svc", …}]}}
+<details><summary>operator O JWT</summary>
+
+```json
+{"typ": "JWT", "alg": "ML-DSA-44"}
+{
+  "jti": "IVRC6X…KDSQ",
+  "iat": 1797364066,
+  "iss": "OPQ2RV…NJ6Q",
+  "name": "O",
+  "sub": "OPQ2RV…NJ6Q",
+  "nats": {
+    "public_key": "OPQ2BC…P4IQ",
+    "signing_keys": [
+      "OPQ2AL…YR4Q"
+    ],
+    "type": "operator",
+    "version": 2
+  }
+}
 ```
 
-The account ID `A-ed` stays: it is the account's identity, not a key the
+</details>
+
+<details><summary>account A JWT</summary>
+
+```json
+{"typ": "JWT", "alg": "ML-DSA-44"}
+{
+  "jti": "S2R4C4…YTGQ",
+  "iat": 1797364066,
+  "iss": "OPQ2QS…H5LA",
+  "name": "A",
+  "sub": "ACKMFA…DDQI",
+  "nats": {
+    "public_key": "APQ2AE…O3IQ",
+    "limits": {
+      "subs": -1,
+      "data": -1,
+      "payload": -1,
+      "imports": -1,
+      "exports": -1,
+      "wildcards": true,
+      "conn": -1,
+      "leaf": -1,
+      "streams": -1,
+      "consumer": -1,
+      "max_ack_pending": -1,
+      "mem_max_stream_bytes": -1,
+      "disk_max_stream_bytes": -1
+    },
+    "signing_keys": [
+      {
+        "kind": "user_scope",
+        "key": "APQ2BL…ZGOA",
+        "role": "svc",
+        "template": {
+          "pub": {
+            "allow": [
+              "a.>"
+            ]
+          },
+          "sub": {},
+          "subs": -1,
+          "data": -1,
+          "payload": -1
+        },
+        "description": ""
+      }
+    ],
+    "default_permissions": {
+      "pub": {},
+      "sub": {}
+    },
+    "authorization": {},
+    "type": "account",
+    "version": 2
+  }
+}
+```
+
+</details>
+
+The account ID (`sub`, `ACKMFA…DDQI`) stays: it is the account's identity, not a key the
 account signs with.
 
 ## Client support
