@@ -15,6 +15,7 @@ package cmd
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -409,9 +410,20 @@ func Test_CannotSetRequireSKWithoutSK(t *testing.T) {
 	ts := NewTestStore(t, "0")
 	defer ts.Done(t)
 
-	_, err := ExecuteCmd(createEditOperatorCmd(), []string{"--require-signing-keys"}...)
+	// the refusal must not print anything to the process stdout
+	stdout := os.Stdout
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	os.Stdout = w
+	out, err := ExecuteCmd(createEditOperatorCmd(), []string{"--require-signing-keys"}...)
+	os.Stdout = stdout
+	require.NoError(t, w.Close())
+	printed, rerr := io.ReadAll(r)
+	require.NoError(t, rerr)
 	require.Error(t, err)
 	require.Equal(t, "operator requires at least one signing key", err.Error())
+	require.Empty(t, string(printed))
+	require.Empty(t, out.Out)
 
 	_, err = ExecuteCmd(createEditOperatorCmd(), []string{"--require-signing-keys", "--sk", "generate"}...)
 	require.NoError(t, err)
