@@ -350,7 +350,6 @@ func (p *EditOperatorParams) Run(ctx ActionCtx) (store.Status, error) {
 	}
 
 	if p.claim.StrictSigningKeyUsage && len(p.claim.SigningKeys) == 0 {
-		fmt.Printf("%t\n", p.reqSk)
 		return nil, errors.New("operator requires at least one signing key")
 	}
 
