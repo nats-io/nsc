@@ -129,6 +129,7 @@ func createEditAccount() *cobra.Command {
 
 	cmd.Flags().BoolVarP(&params.hostClusterTraffic, "host-cluster-traffic", "", false, "route JetStream cluster traffic via the account instead of system")
 	cmd.Flags().MarkHidden("host-cluster-traffic")
+	cmd.Flags().BoolVarP(&params.resign, "resign", "", false, resignFlagUsage)
 	return cmd
 }
 
@@ -178,6 +179,9 @@ type EditAccountParams struct {
 	traceContextSubject  string
 	traceContextSampling NumberParams
 	hostClusterTraffic   bool
+	resign               bool
+	resignWithKey        bool
+	jsInteractive        bool
 }
 
 func (p *EditAccountParams) SetDefaults(ctx ActionCtx) error {
@@ -186,6 +190,7 @@ func (p *EditAccountParams) SetDefaults(ctx ActionCtx) error {
 		return err
 	}
 	p.SignerParams.SetDefaults(nkeys.PrefixByteOperator, true, ctx)
+	p.resignWithKey = keyFlagGiven(ctx)
 
 	hasDeleteTier := ctx.AnySet("rm-js-tier")
 	p.hasJSSetParams = ctx.AnySet("js-tier",
@@ -230,7 +235,7 @@ func (p *EditAccountParams) SetDefaults(ctx ActionCtx) error {
 	}
 
 	if !InteractiveFlag && ctx.NothingToDo(
-		"start", "expiry", "tag", "rm-tag", "conns", "leaf-conns", "exports", "imports", "subscriptions",
+		"resign", "start", "expiry", "tag", "rm-tag", "conns", "leaf-conns", "exports", "imports", "subscriptions",
 		"payload", "data", "wildcard-exports", "sk", "rm-sk", "require-signing-keys", "description", "info-url", "response-ttl", "allow-pub-response",
 		"allow-pub-response", "allow-pub", "allow-pubsub", "allow-sub", "deny-pub", "deny-pubsub", "deny-sub",
 		"rm-response-perms", "rm", "max-responses", "mem-storage", "disk-storage", "streams", "consumer", "disallow-bearer",
@@ -433,6 +438,14 @@ func (p *EditAccountParams) Load(ctx ActionCtx) error {
 		p.subscriptions = NumberParams(p.claim.Limits.Subs)
 	}
 
+	if !ctx.CurrentCmd().Flags().Changed("wildcard-exports") {
+		p.exportsWc = p.claim.Limits.WildcardExports
+	}
+
+	if !ctx.CurrentCmd().Flags().Changed("disallow-bearer") {
+		p.disallowBearer = p.claim.Limits.DisallowBearer
+	}
+
 	if !ctx.CurrentCmd().Flags().Changed("description") {
 		p.description = p.claim.Description
 	}
@@ -465,6 +478,7 @@ func (p *EditAccountParams) PostInteractiveTier(_ctx ActionCtx) error {
 	if !ok {
 		return nil
 	}
+	p.jsInteractive = true
 
 	replication, err := cli.Prompt("edit tier (0 matches all tiers)", "0", cli.Val(func(s string) error {
 		v, err := strconv.Atoi(s)
@@ -574,8 +588,11 @@ func (p *EditAccountParams) PostInteractive(ctx ActionCtx) error {
 		return err
 	}
 
-	if err := p.SignerParams.Edit(ctx); err != nil {
-		return err
+	// a re-sign without -K signs with the current issuer, so there's nothing to pick
+	if !p.resign || p.resignWithKey {
+		if err := p.SignerParams.Edit(ctx); err != nil {
+			return err
+		}
 	}
 
 	if p.description, err = cli.Prompt("Account Description", p.description, validatorMaxLen(jwt.MaxInfoLength)); err != nil {
@@ -693,8 +710,31 @@ func (p *EditAccountParams) Validate(ctx ActionCtx) error {
 			}
 		}
 	}
+	if p.resign && !p.resignWithKey {
+		if ctx.StoreCtx().Store.IsManaged() {
+			return managedResignError(p.AccountContextParams.Name)
+		}
+		// a refresh signs with the current issuer, never another key
+		kp, err := issuerKeyForResign(ctx, fmt.Sprintf("account %q", p.AccountContextParams.Name), p.claim.Issuer)
+		if err != nil {
+			return err
+		}
+		p.signerKP = kp
+	}
 	if err = p.SignerParams.ResolveWithPriority(ctx, p.claim.Issuer); err != nil {
 		return err
+	}
+	if p.resign && !ctx.StoreCtx().Store.IsManaged() {
+		oc, err := ctx.StoreCtx().Store.ReadOperatorClaim()
+		if err != nil {
+			return err
+		}
+		if err := checkOperatorSignerForAccount(oc, p.signerKP); err != nil {
+			if !p.resignWithKey {
+				return fmt.Errorf("unable to re-sign account %q with its issuer: %w - %s", p.AccountContextParams.Name, err, resignHint)
+			}
+			return err
+		}
 	}
 	if err = p.checkSystemAccount(ctx); err != nil {
 		return err
@@ -1010,8 +1050,14 @@ func (p *EditAccountParams) Run(ctx ActionCtx) (store.Status, error) {
 		r.AddOK("changed max subscriptions to %d", p.claim.Limits.Subs)
 	}
 
-	if err := p.applyLimits(ctx, r); err != nil {
-		return r, err
+	// a re-sign without jetstream options leaves the jetstream limits as they are,
+	// applying them would write the flag defaults into an account without limits
+	jsEdit := p.hasJSSetParams || p.jsInteractive || p.disableJetStream || p.enableJetStream != -1 || p.DeleteTier != -1 ||
+		ctx.AnySet("mem-storage", "disk-storage", "streams", "consumer")
+	if !p.resign || jsEdit {
+		if err := p.applyLimits(ctx, r); err != nil {
+			return r, err
+		}
 	}
 
 	p.claim.Description = p.description
@@ -1075,6 +1121,11 @@ func (p *EditAccountParams) Run(ctx ActionCtx) (store.Status, error) {
 			r.AddWarning("unable to read account %q: %v", p.AccountContextParams.Name, err)
 		} else {
 			r.Add(DiffAccountLimits(p.claim, bc))
+		}
+	}
+	if p.resign {
+		if id, err := p.signerKP.ID(); err == nil {
+			r.AddOK("re-signed account %q with %q", p.AccountContextParams.Name, id)
 		}
 	}
 	r.AddOK("edited account %q", p.AccountContextParams.Name)

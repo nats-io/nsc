@@ -75,6 +75,7 @@ nsc edit user --name <n> --rm-response-perms
 	params.AccountContextParams.BindFlags(cmd)
 	params.GenericClaimsParams.BindFlags(cmd)
 	params.UserPermissionLimits.BindFlags(cmd)
+	cmd.Flags().BoolVarP(&params.resign, "resign", "", false, resignFlagUsage)
 	return cmd
 }
 
@@ -90,6 +91,9 @@ type EditUserParams struct {
 	name          string
 	token         string
 	credsFilePath string
+	resign        bool
+	resignWithKey bool
+	oldIssuer     string
 	UserPermissionLimits
 }
 
@@ -99,8 +103,9 @@ func (p *EditUserParams) SetDefaults(ctx ActionCtx) error {
 		return err
 	}
 	p.SignerParams.SetDefaults(nkeys.PrefixByteAccount, true, ctx)
+	p.resignWithKey = keyFlagGiven(ctx)
 
-	if !InteractiveFlag && ctx.NothingToDo("start", "expiry", "rm", "allow-pub", "allow-sub", "allow-pubsub",
+	if !InteractiveFlag && ctx.NothingToDo("resign", "start", "expiry", "rm", "allow-pub", "allow-sub", "allow-pubsub",
 		"deny-pub", "deny-sub", "deny-pubsub", "tag", "rm-tag", "source-network", "rm-source-network", "payload",
 		"rm-response-perms", "max-responses", "response-ttl", "allow-pub-response", "bearer", "rm-time", "time", "conn-type",
 		"rm-conn-type", "subs", "data") {
@@ -131,6 +136,10 @@ func (p *EditUserParams) PreInteractive(ctx ActionCtx) error {
 		}
 	}
 
+	// a re-sign without -K signs with the current issuer, so there's nothing to pick
+	if p.resign && !p.resignWithKey {
+		return nil
+	}
 	signers, err := validUserSigners(ctx, p.Name)
 	if err != nil {
 		return err
@@ -166,6 +175,7 @@ func (p *EditUserParams) Load(ctx ActionCtx) error {
 	if err != nil {
 		return err
 	}
+	p.oldIssuer = p.claim.Issuer
 
 	// if the JWT has an allowed connection type in lowercase fix it
 	for i, v := range p.claim.UserPermissionLimits.AllowedConnectionTypes {
@@ -205,6 +215,23 @@ func (p *EditUserParams) Validate(ctx ActionCtx) error {
 	if err := p.GenericClaimsParams.Valid(); err != nil {
 		return err
 	}
+	if p.resign && !p.resignWithKey {
+		// a refresh signs with the current issuer, never another key
+		kp, err := issuerKeyForResign(ctx, fmt.Sprintf("user %q", p.name), p.claim.Issuer)
+		if err != nil {
+			return err
+		}
+		p.signerKP = kp
+	} else if p.signerKP == nil && !keyFlagGiven(ctx) {
+		// without -K the user is signed by its current issuer, never another key:
+		// falling back to another key could change the user's scope
+		kp, err := ctx.StoreCtx().KeyStore.GetKeyPair(p.claim.Issuer)
+		if err != nil || kp == nil {
+			return fmt.Errorf("unable to edit user %q: the private key of its issuer %q is not in the keystore - pass -K <key> to sign it with a current key of the account",
+				p.name, store.CanonicalKeyID(p.claim.Issuer))
+		}
+		p.signerKP = kp
+	}
 	if err := p.SignerParams.ResolveWithPriority(ctx, p.claim.Issuer); err != nil {
 		return err
 	}
@@ -221,7 +248,16 @@ func (p *EditUserParams) Validate(ctx ActionCtx) error {
 		return err
 	}
 	strict := oc.StrictSigningKeyUsage || ac.StrictSigningKeyUsage
-	return checkAccountSigner(p.signerKP, ac, strict, p.AccountContextParams.Name, "users")
+	if err := checkAccountSigner(p.signerKP, ac, strict, p.AccountContextParams.Name, "users"); err != nil {
+		if p.resign && !p.resignWithKey {
+			return fmt.Errorf("unable to re-sign user %q with its issuer: %w - %s", p.name, err, resignHint)
+		}
+		if !p.resignWithKey {
+			return fmt.Errorf("unable to edit user %q with its issuer: %w - pass -K <key> to sign it with a current key of the account", p.name, err)
+		}
+		return err
+	}
+	return nil
 }
 
 func (p *EditUserParams) Run(ctx ActionCtx) (store.Status, error) {
@@ -259,6 +295,13 @@ func (p *EditUserParams) Run(ctx ActionCtx) (store.Status, error) {
 		p.claim.IssuerAccount = ""
 	}
 
+	warning, err := userScopeDowngradeWarning(ac, p.oldIssuer, p.signerKP, p.claim)
+	if err != nil {
+		return nil, err
+	}
+	if warning != "" {
+		r.AddWarning("%s", warning)
+	}
 	if err := checkUserForScope(ctx, p.AccountContextParams.Name, p.signerKP, p.claim); err != nil {
 		r.AddFromError(err)
 		r.AddWarning("user was NOT edited as the edits conflict with signing key scope")
@@ -301,6 +344,9 @@ func (p *EditUserParams) Run(ctx ActionCtx) (store.Status, error) {
 		r.AddOK("skipped generating creds file - user private key is not available")
 	}
 	if r.HasNoErrors() {
+		if p.resign {
+			r.AddOK("re-signed user %q with %q", p.name, pk)
+		}
 		r.AddOK("edited user %q", p.name)
 		warnIfSigningWithRootKey(ctx, r, p.signerKP, p.AccountContextParams.Name)
 	}
@@ -531,4 +577,41 @@ func (p *UserPermissionLimits) Run(ctx ActionCtx, claim *jwt.UserPermissionLimit
 	}
 
 	return r, nil
+}
+
+// signerIsScoped reports whether key is a scoped signing key of the account.
+func signerIsScoped(ac *jwt.AccountClaims, key string) bool {
+	s, ok := ac.SigningKeys.GetScope(key)
+	return ok && s != nil
+}
+
+// userScopeDowngradeWarning returns a warning when a user moves from a scoped
+// signer to an unscoped one. The move is allowed: the scope belongs to the
+// signer, so after it the user's own claims decide its access, and empty
+// claims mean full access to the account. A user whose issuer is no longer a
+// key of the account and whose claims are empty counts as scoped. oldIssuer is
+// the issuer of the user before the edit, uc the claims after it.
+func userScopeDowngradeWarning(ac *jwt.AccountClaims, oldIssuer string, signer nkeys.KeyPair, uc *jwt.UserClaims) (string, error) {
+	newID, err := signer.ID()
+	if err != nil {
+		return "", err
+	}
+	oldID := store.CanonicalKeyID(oldIssuer)
+	if signerIsScoped(ac, newID) || oldID == newID {
+		return "", nil
+	}
+	empty := uc.HasEmptyPermissions()
+	if !signerIsScoped(ac, oldID) {
+		known := oldID == ac.Subject || oldID == ac.PrincipalID() || ac.SigningKeys.Contains(oldID)
+		if known || !empty {
+			// unscoped -> unscoped
+			return "", nil
+		}
+	}
+	if empty {
+		return fmt.Sprintf("user %q was scoped by its signer %q; it is now signed by the unscoped key %q and has no permissions of its own, so it has full access to the account",
+			uc.Name, oldID, newID), nil
+	}
+	return fmt.Sprintf("user %q was scoped by its signer %q; it is now signed by the unscoped key %q, so its own permissions apply instead of the scope",
+		uc.Name, oldID, newID), nil
 }

@@ -575,3 +575,129 @@ func Test_EditUserConnectionDeleteCase(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, claim.AllowedConnectionTypes, 0)
 }
+
+func Test_EditUserScopedToUnscopedSigner(t *testing.T) {
+	ts := NewTestStore(t, "O")
+	defer ts.Done(t)
+	ts.AddAccount(t, "A")
+
+	_, err := ExecuteCmd(createEditAccount(), "--name", "A", "--sk", "generate")
+	require.NoError(t, err)
+	ac, err := ts.Store.ReadAccountClaim("A")
+	require.NoError(t, err)
+	require.Len(t, ac.SigningKeys, 1)
+	var scoped string
+	for k := range ac.SigningKeys {
+		scoped = k
+	}
+	_, err = ExecuteCmd(createEditSkopedSkCmd(), "--account", "A", "--sk", scoped, "--subs", "5", "--role", "r")
+	require.NoError(t, err)
+
+	_, err = ExecuteCmd(createEditAccount(), "--name", "A", "--sk", "generate")
+	require.NoError(t, err)
+	ac, err = ts.Store.ReadAccountClaim("A")
+	require.NoError(t, err)
+	var unscoped string
+	for k := range ac.SigningKeys {
+		if k != scoped {
+			unscoped = k
+		}
+	}
+	require.NotEmpty(t, unscoped)
+
+	_, err = ExecuteCmd(HoistRootFlags(CreateAddUserCmd()), "--account", "A", "--name", "S", "-K", "r")
+	require.NoError(t, err)
+
+	// an edit with the scoped key keeps it scoped
+	out, err := ExecuteCmd(HoistRootFlags(createEditUserCmd()), "--account", "A", "--name", "S", "--tag", "x", "-K", "r")
+	require.NoError(t, err)
+	require.NotContains(t, out.Out+out.Err, "was scoped")
+
+	// moving to a non-scoped signing key with no permissions is allowed, with a warning
+	out, err = ExecuteCmd(HoistRootFlags(createEditUserCmd()), "--account", "A", "--name", "S", "--tag", "y", "-K", unscoped)
+	require.NoError(t, err)
+	require.Contains(t, out.Out+out.Err, "full access to the account")
+	uc, err := ts.Store.ReadUserClaim("A", "S")
+	require.NoError(t, err)
+	require.Equal(t, store.CanonicalKeyID(unscoped), uc.Issuer)
+	require.True(t, uc.HasEmptyPermissions())
+
+	// back to the scoped key, then to an unscoped key with permissions
+	_, err = ExecuteCmd(HoistRootFlags(createEditUserCmd()), "--account", "A", "--name", "S", "-K", "r", "--rm-tag", "x")
+	require.NoError(t, err)
+	// setting permissions explicitly with the unscoped key is allowed
+	out, err = ExecuteCmd(HoistRootFlags(createEditUserCmd()), "--account", "A", "--name", "S", "--allow-pub", "foo", "-K", unscoped)
+	require.NoError(t, err)
+	require.Contains(t, out.Out+out.Err, "its own permissions apply instead of the scope")
+	uc, err = ts.Store.ReadUserClaim("A", "S")
+	require.NoError(t, err)
+	require.Equal(t, store.CanonicalKeyID(unscoped), uc.Issuer)
+	require.Equal(t, jwt.StringList{"foo"}, uc.Pub.Allow)
+}
+
+func Test_EditUserWithoutKeyNeverFallsBack(t *testing.T) {
+	ts := NewTestStore(t, "O")
+	defer ts.Done(t)
+	ts.AddAccount(t, "A")
+
+	_, err := ExecuteCmd(createEditAccount(), "--name", "A", "--sk", "generate")
+	require.NoError(t, err)
+	ac, err := ts.Store.ReadAccountClaim("A")
+	require.NoError(t, err)
+	var scoped string
+	for k := range ac.SigningKeys {
+		scoped = k
+	}
+	_, err = ExecuteCmd(createEditSkopedSkCmd(), "--account", "A", "--sk", scoped, "--allow-pub", "a.>", "--role", "r")
+	require.NoError(t, err)
+	_, err = ExecuteCmd(HoistRootFlags(CreateAddUserCmd()), "--account", "A", "--name", "S", "-K", "r")
+	require.NoError(t, err)
+
+	// with the issuer's seed local, an edit without -K keeps the issuer
+	out, err := ExecuteCmd(HoistRootFlags(createEditUserCmd()), "--account", "A", "--name", "S", "--tag", "keep")
+	require.NoError(t, err, out.Err)
+	uc, err := ts.Store.ReadUserClaim("A", "S")
+	require.NoError(t, err)
+	require.Equal(t, store.CanonicalKeyID(scoped), uc.Issuer)
+
+	// without the issuer's seed, the edit fails instead of signing with the principal key
+	require.NoError(t, ts.KeyStore.Remove(scoped))
+	for _, args := range [][]string{{"--subs", "10"}, {"--payload", "100"}, {"--conn-type", "STANDARD"}, {"--tag", "x"}} {
+		out, err := ExecuteCmd(HoistRootFlags(createEditUserCmd()), append([]string{"--account", "A", "--name", "S"}, args...)...)
+		require.Error(t, err, args)
+		require.Contains(t, out.Err, "is not in the keystore - pass -K", args)
+		uc, err := ts.Store.ReadUserClaim("A", "S")
+		require.NoError(t, err)
+		require.Equal(t, store.CanonicalKeyID(scoped), uc.Issuer, args)
+		require.Equal(t, jwt.TagList{"keep"}, uc.Tags, args)
+	}
+}
+
+func Test_EditUserWithoutKeyIssuerRotatedOut(t *testing.T) {
+	ts := NewTestStore(t, "O")
+	defer ts.Done(t)
+	ts.AddAccount(t, "A")
+
+	_, err := ExecuteCmd(createEditAccount(), "--name", "A", "--sk", "generate")
+	require.NoError(t, err)
+	ac, err := ts.Store.ReadAccountClaim("A")
+	require.NoError(t, err)
+	sk := ac.SigningKeys.Keys()[0]
+	_, err = ExecuteCmd(HoistRootFlags(CreateAddUserCmd()), "--account", "A", "--name", "U", "-K", sk)
+	require.NoError(t, err)
+	_, err = ExecuteCmd(createEditAccount(), "--name", "A", "--rm-sk", sk)
+	require.NoError(t, err)
+
+	// the issuer's seed is local but it is no longer a key of the account
+	out, err := ExecuteCmd(HoistRootFlags(createEditUserCmd()), "--account", "A", "--name", "U", "--tag", "x")
+	require.Error(t, err)
+	require.Contains(t, out.Err, "pass -K <key>")
+	uc, err := ts.Store.ReadUserClaim("A", "U")
+	require.NoError(t, err)
+	require.Equal(t, store.CanonicalKeyID(sk), uc.Issuer)
+	require.Empty(t, uc.Tags)
+
+	// naming a current key moves it
+	_, err = ExecuteCmd(HoistRootFlags(createEditUserCmd()), "--account", "A", "--name", "U", "--tag", "x", "-K", ac.Subject)
+	require.NoError(t, err)
+}

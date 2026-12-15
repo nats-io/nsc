@@ -589,3 +589,33 @@ func Test_RouteSelfClusterTraffic(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, jwt.ClusterTraffic(""), ac.ClusterTraffic)
 }
+
+func Test_EditAccountKeepsWildcardExportsAndDisallowBearer(t *testing.T) {
+	ts := NewTestStore(t, "O")
+	defer ts.Done(t)
+	ts.AddAccount(t, "A")
+
+	_, err := ExecuteCmd(createEditAccount(), "--name", "A", "--wildcard-exports=false", "--disallow-bearer")
+	require.NoError(t, err)
+	ac, err := ts.Store.ReadAccountClaim("A")
+	require.NoError(t, err)
+	require.False(t, ac.Limits.WildcardExports)
+	require.True(t, ac.Limits.DisallowBearer)
+
+	// an edit that doesn't set them keeps them
+	_, err = ExecuteCmd(createEditAccount(), "--name", "A", "--description", "x")
+	require.NoError(t, err)
+	ac, err = ts.Store.ReadAccountClaim("A")
+	require.NoError(t, err)
+	require.Equal(t, "x", ac.Description)
+	require.False(t, ac.Limits.WildcardExports)
+	require.True(t, ac.Limits.DisallowBearer)
+
+	// and setting them still works
+	_, err = ExecuteCmd(createEditAccount(), "--name", "A", "--wildcard-exports", "--disallow-bearer=false")
+	require.NoError(t, err)
+	ac, err = ts.Store.ReadAccountClaim("A")
+	require.NoError(t, err)
+	require.True(t, ac.Limits.WildcardExports)
+	require.False(t, ac.Limits.DisallowBearer)
+}
