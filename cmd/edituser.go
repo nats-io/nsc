@@ -222,6 +222,15 @@ func (p *EditUserParams) Validate(ctx ActionCtx) error {
 			return err
 		}
 		p.signerKP = kp
+	} else if p.signerKP == nil && !keyFlagGiven(ctx) {
+		// without -K the user is signed by its current issuer, never another key:
+		// falling back to another key could change the user's scope
+		kp, err := ctx.StoreCtx().KeyStore.GetKeyPair(p.claim.Issuer)
+		if err != nil || kp == nil {
+			return fmt.Errorf("unable to edit user %q: the private key of its issuer %q is not in the keystore - pass -K <key> to sign it with a current key of the account",
+				p.name, store.CanonicalKeyID(p.claim.Issuer))
+		}
+		p.signerKP = kp
 	}
 	if err := p.SignerParams.ResolveWithPriority(ctx, p.claim.Issuer); err != nil {
 		return err
@@ -242,6 +251,9 @@ func (p *EditUserParams) Validate(ctx ActionCtx) error {
 	if err := checkAccountSigner(p.signerKP, ac, strict, p.AccountContextParams.Name, "users"); err != nil {
 		if p.resign && !p.resignWithKey {
 			return fmt.Errorf("unable to re-sign user %q with its issuer: %w - %s", p.name, err, resignHint)
+		}
+		if !p.resignWithKey {
+			return fmt.Errorf("unable to edit user %q with its issuer: %w - pass -K <key> to sign it with a current key of the account", p.name, err)
 		}
 		return err
 	}
