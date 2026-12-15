@@ -430,7 +430,13 @@ func (p *EditScopedSkParams) runCopy(ctx ActionCtx) (store.Status, error) {
 		r.AddFromError(err)
 	}
 	if !r.HasNoErrors() {
-		// leave no orphan seed behind
+		// a managed store keeps the edit locally when the push fails: if the
+		// local jwt lists the new key, its seed stays so a later push works
+		if ac, rerr := ctx.StoreCtx().Store.ReadAccountClaim(p.AccountContextParams.Name); rerr == nil && ac.SigningKeys.Contains(pub) {
+			r.AddWarning("signing key %q was added locally and its seed is stored, but the account jwt wasn't synchronized: run `nsc push -a %s`", id, p.AccountContextParams.Name)
+			return r, err
+		}
+		// nothing was written: leave no orphan seed behind
 		_ = ks.Remove(id)
 		return r, err
 	}

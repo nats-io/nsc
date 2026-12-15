@@ -484,3 +484,34 @@ func Test_EditScopedSkCopyPQManagedHint(t *testing.T) {
 	require.NoError(t, err)
 	require.ElementsMatch(t, keys, keysAfter)
 }
+
+func Test_EditScopedSkCopyManagedPushFailureKeepsSeed(t *testing.T) {
+	as, m := RunTestAccountServer(t)
+	ts := NewTestStoreWithOperatorJWT(t, string(m["operator"]))
+	defer ts.Done(t)
+	_, err := ExecuteCmd(CreateAddAccountCmd(), "--name", "A", "--alg", "ed25519")
+	require.NoError(t, err)
+	old := addScopedSk(t, ts, "A", "--role", "r", "--allow-pub", "p.>")
+	before, err := ts.Store.ReadAccountClaim("A")
+	require.NoError(t, err)
+
+	// the push fails: the account server is gone
+	as.Close()
+	out, _ := ExecuteCmd(createEditSkopedSkCmd(), "--account", "A", "--copy", old, "--role", "r2", "--alg", "ed25519")
+	require.Contains(t, out.Out+out.Err, "error pushing account")
+	require.Contains(t, out.Out+out.Err, "nsc push -a A")
+
+	// the edit is kept locally, so the new key keeps its seed
+	after, err := ts.Store.ReadAccountClaim("A")
+	require.NoError(t, err)
+	require.Len(t, after.SigningKeys, len(before.SigningKeys)+1)
+	for _, k := range after.SigningKeys.Keys() {
+		if before.SigningKeys.Contains(k) {
+			continue
+		}
+		require.Equal(t, "r2", readScope(t, ts, "A", k).Role)
+		kp, err := ts.KeyStore.GetKeyPair(k)
+		require.NoError(t, err)
+		require.NotNil(t, kp, "local account jwt lists signing key %s but its seed was removed", k)
+	}
+}
