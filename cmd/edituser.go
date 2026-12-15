@@ -75,6 +75,7 @@ nsc edit user --name <n> --rm-response-perms
 	params.AccountContextParams.BindFlags(cmd)
 	params.GenericClaimsParams.BindFlags(cmd)
 	params.UserPermissionLimits.BindFlags(cmd)
+	cmd.Flags().BoolVarP(&params.resign, "resign", "", false, resignFlagUsage)
 	return cmd
 }
 
@@ -90,6 +91,8 @@ type EditUserParams struct {
 	name          string
 	token         string
 	credsFilePath string
+	resign        bool
+	resignWithKey bool
 	oldIssuer     string
 	UserPermissionLimits
 }
@@ -100,8 +103,9 @@ func (p *EditUserParams) SetDefaults(ctx ActionCtx) error {
 		return err
 	}
 	p.SignerParams.SetDefaults(nkeys.PrefixByteAccount, true, ctx)
+	p.resignWithKey = keyFlagGiven(ctx)
 
-	if !InteractiveFlag && ctx.NothingToDo("start", "expiry", "rm", "allow-pub", "allow-sub", "allow-pubsub",
+	if !InteractiveFlag && ctx.NothingToDo("resign", "start", "expiry", "rm", "allow-pub", "allow-sub", "allow-pubsub",
 		"deny-pub", "deny-sub", "deny-pubsub", "tag", "rm-tag", "source-network", "rm-source-network", "payload",
 		"rm-response-perms", "max-responses", "response-ttl", "allow-pub-response", "bearer", "rm-time", "time", "conn-type",
 		"rm-conn-type", "subs", "data") {
@@ -132,6 +136,10 @@ func (p *EditUserParams) PreInteractive(ctx ActionCtx) error {
 		}
 	}
 
+	// a re-sign without -K signs with the current issuer, so there's nothing to pick
+	if p.resign && !p.resignWithKey {
+		return nil
+	}
 	signers, err := validUserSigners(ctx, p.Name)
 	if err != nil {
 		return err
@@ -207,6 +215,14 @@ func (p *EditUserParams) Validate(ctx ActionCtx) error {
 	if err := p.GenericClaimsParams.Valid(); err != nil {
 		return err
 	}
+	if p.resign && !p.resignWithKey {
+		// a refresh signs with the current issuer, never another key
+		kp, err := issuerKeyForResign(ctx, fmt.Sprintf("user %q", p.name), p.claim.Issuer)
+		if err != nil {
+			return err
+		}
+		p.signerKP = kp
+	}
 	if err := p.SignerParams.ResolveWithPriority(ctx, p.claim.Issuer); err != nil {
 		return err
 	}
@@ -223,7 +239,13 @@ func (p *EditUserParams) Validate(ctx ActionCtx) error {
 		return err
 	}
 	strict := oc.StrictSigningKeyUsage || ac.StrictSigningKeyUsage
-	return checkAccountSigner(p.signerKP, ac, strict, p.AccountContextParams.Name, "users")
+	if err := checkAccountSigner(p.signerKP, ac, strict, p.AccountContextParams.Name, "users"); err != nil {
+		if p.resign && !p.resignWithKey {
+			return fmt.Errorf("unable to re-sign user %q with its issuer: %w - %s", p.name, err, resignHint)
+		}
+		return err
+	}
+	return nil
 }
 
 func (p *EditUserParams) Run(ctx ActionCtx) (store.Status, error) {
@@ -308,6 +330,9 @@ func (p *EditUserParams) Run(ctx ActionCtx) (store.Status, error) {
 		r.AddOK("skipped generating creds file - user private key is not available")
 	}
 	if r.HasNoErrors() {
+		if p.resign {
+			r.AddOK("re-signed user %q with %q", p.name, pk)
+		}
 		r.AddOK("edited user %q", p.name)
 		warnIfSigningWithRootKey(ctx, r, p.signerKP, p.AccountContextParams.Name)
 	}

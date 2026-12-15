@@ -48,6 +48,7 @@ func createEditOperatorCmd() *cobra.Command {
 	cmd.Flags().BoolVarP(&params.reqSk, "require-signing-keys", "", false, "require accounts/user to be signed with a signing key")
 	cmd.Flags().BoolVarP(&params.rmAsu, "rm-account-jwt-server-url", "", false, "clear account server url")
 	params.TimeParams.BindFlags(cmd)
+	cmd.Flags().BoolVarP(&params.resign, "resign", "", false, resignFlagUsage)
 
 	return cmd
 }
@@ -70,13 +71,16 @@ type EditOperatorParams struct {
 	rmSigningKeys []string
 	algStr        string
 	reqSk         bool
+	resign        bool
+	resignWithKey bool
 }
 
 func (p *EditOperatorParams) SetDefaults(ctx ActionCtx) error {
 	p.SignerParams.SetDefaults(nkeys.PrefixByteOperator, false, ctx)
 	p.SignerParams.SetAllowOperatorRootInStrictMode(true)
+	p.resignWithKey = keyFlagGiven(ctx)
 
-	if !InteractiveFlag && ctx.NothingToDo("sk", "rm-sk", "start", "expiry", "tag", "rm-tag", "account-jwt-server-url", "service-url", "rm-service-url", "system-account", "require-signing-keys", "rm-account-jwt-server-url") {
+	if !InteractiveFlag && ctx.NothingToDo("resign", "sk", "rm-sk", "start", "expiry", "tag", "rm-tag", "account-jwt-server-url", "service-url", "rm-service-url", "system-account", "require-signing-keys", "rm-account-jwt-server-url") {
 		ctx.CurrentCmd().SilenceUsage = false
 		return fmt.Errorf("specify an edit option")
 	}
@@ -189,6 +193,10 @@ func (p *EditOperatorParams) PostInteractive(ctx ActionCtx) error {
 		return err
 	}
 
+	// a re-sign without -K signs with the identity key, so there's nothing to pick
+	if p.resign && !p.resignWithKey {
+		return nil
+	}
 	return p.SignerParams.Edit(ctx)
 }
 
@@ -263,8 +271,20 @@ func (p *EditOperatorParams) Validate(ctx ActionCtx) error {
 	if err = p.signingKeys.Valid(); err != nil {
 		return err
 	}
+	if p.resign && !p.resignWithKey {
+		// the operator is self-signed: a refresh signs with its identity key
+		kp, err := issuerKeyForResign(ctx, fmt.Sprintf("operator %q", p.claim.Name), p.claim.Subject)
+		if err != nil {
+			return err
+		}
+		p.signerKP = kp
+	}
 	if err = p.SignerParams.Resolve(ctx); err != nil {
 		return err
+	}
+	if p.resign && !store.Match(p.claim.Subject, p.signerKP) {
+		id, _ := p.signerKP.ID()
+		return fmt.Errorf("unable to re-sign operator %q with %q: the operator JWT is self-signed by its identity key %q", p.claim.Name, id, p.claim.Subject)
 	}
 	if nkeys.Algorithm(p.claim.Subject).IsPostQuantum() && p.signerKP != nil && !store.Match(p.claim.Subject, p.signerKP) {
 		return fmt.Errorf("post-quantum operator JWT must be self-signed by the operator root key %q", p.claim.Subject)
@@ -376,6 +396,9 @@ func (p *EditOperatorParams) Run(ctx ActionCtx) (store.Status, error) {
 	}
 	if err != nil {
 		r.AddFromError(err)
+	}
+	if p.resign && err == nil {
+		r.AddOK("re-signed operator %q", p.claim.Name)
 	}
 	r.AddOK("edited operator %q", p.claim.Name)
 
