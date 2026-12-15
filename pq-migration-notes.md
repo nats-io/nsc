@@ -1,39 +1,66 @@
-# Moving an nsc environment to post-quantum keys
+# Migrating to Post-Quantum NKeys
 
-This guide moves an existing Ed25519 environment to post-quantum (ML-DSA) keys
-with nsc, one level at a time: the operator, then accounts, then users. Every
-step keeps the environment working. Old keys are removed only at the end, once
-nothing depends on them.
+A large enough quantum computer could forge Ed25519 signatures, and with them any
+NATS JWT or login. Post-quantum (ML-DSA, NIST's post-quantum signature standard)
+keys keep the operator → account → user trust chain unforgeable before that
+becomes possible.
 
-> **Note:** this requires a nats-server with ML-DSA support. The post-quantum
-> operator JWT from step 1 is the first thing the servers must verify, so upgrade
-> the servers before deploying it. Accounts and users can stay Ed25519 under a
-> post-quantum operator and move later, one step at a time.
+Creating a new environment is straightforward: new environments use ML-DSA-44
+for every identity. Migrating an existing Ed25519 operator tree is an incremental
+process, and nsc provides the tools for it. Upgrade the operator first, then
+accounts, then users. Every step keeps the environment working, and some steps
+are opt-in so you can verify each one before moving on. In a final step, all
+classic Ed25519 keys are removed.
 
-## New environments
+> **Note:** this guide covers nsc. The migration needs a nats-server with ML-DSA
+> support; for how to deploy operator and account JWTs and when servers need a
+> restart, see the nats-server documentation and release notes. Accounts and
+> users can stay Ed25519 under a post-quantum operator and move later, one step
+> at a time.
 
-New environments default to ML-DSA-44 keys. With no `--alg`, the operator, the
-system account, accounts, users and signing keys made with `--sk generate` are
-all ML-DSA-44:
+## Choosing keys
 
-```
-nsc add operator -n <operator> --sys
-nsc add account -n <account>
-nsc add user -a <account> -n <user>
-```
+By default nsc follows the keys already in place. In a new environment
+everything gets ML-DSA-44 keys. New accounts follow the operator's identity key,
+so they are post-quantum once the operator is; signing keys follow the identity
+key of the operator or account they belong to; users follow the key that signs
+them, and stay Ed25519 under an Ed25519 key, since a classical key can't sign a
+post-quantum entity. Pass `--alg` (`mldsa44`, `mldsa65`, `mldsa87` or
+`ed25519`) to choose, and `-K` to choose the signing key.
 
-Change this with `--alg`: `mldsa65` or `mldsa87`, or `ed25519` for a classical
-key.
+A user signed by a post-quantum account key is post-quantum by default, so its
+client must support post-quantum users; a user of an
+Ed25519 account is Ed25519. For a client that doesn't support post-quantum users
+yet, add the user to a post-quantum account with `--alg ed25519`: an Ed25519
+user signed by an ML-DSA key is valid, and can get a post-quantum key later with
+`nsc reissue user`.
 
-Note that if the operator tree is on Ed25519, new accounts and users default to
-Ed25519 too: a key follows the algorithm of its signer, and an Ed25519 key can't
-sign a post-quantum account or user (`--alg mldsa44` there is refused). The
-migration below moves such a tree, top down.
+## The migration at a glance
 
-Users get ML-DSA keys by default, so their clients must support post-quantum
-users (see Client support). For a client that doesn't yet, create that user with
-`--alg ed25519`: an Ed25519 user signed by an ML-DSA account key is valid, and
-can be given a post-quantum key later with `nsc reissue user`.
+The migration works top down, because an Ed25519 key can't sign a post-quantum
+entity: the operator first, so it can sign post-quantum accounts; then accounts,
+so they can sign post-quantum users; then users. Each level moves in two parts:
+its JWTs are re-signed by a post-quantum key of its parent, then it gets a
+post-quantum identity of its own (the operator has no parent, so it only gets
+the identity). Old keys stay until the end, so every JWT already deployed keeps
+working until it has been replaced.
+
+| Step | What | Command |
+| --- | --- | --- |
+| 0 | back up the environment, and check it is valid before changing anything | `nsc backup`, `nsc validate -A` |
+| 1 | the operator identity is upgraded to post-quantum, with a post-quantum signing key | `nsc reissue operator`, `nsc edit operator --sk generate` |
+| 2 | accounts are re-signed by the post-quantum operator key | `nsc edit account --resign` |
+| 3 | accounts get a post-quantum identity key | `nsc reissue account` |
+| 4 | accounts get post-quantum signing keys | `nsc edit signing-key --copy`, `nsc edit account --sk generate` |
+| 5 | users are re-signed by the post-quantum account keys | `nsc edit user --resign` |
+| 6 | users get a post-quantum key (optional) | `nsc reissue user` |
+| 7 | the old Ed25519 keys are removed | `nsc edit account --rm-sk`, `nsc edit operator --rm-sk` |
+
+After each step, check it with `nsc validate -A`, then deploy. Until step 7 the
+environment is mixed: Ed25519 and post-quantum keys are both trusted, and
+clients can move over at their own pace. Steps 1 to 5 need no client library
+changes, only the rewritten creds from step 5 before step 7; step 6 needs clients
+that support post-quantum users.
 
 ## Re-sign and reissue: migrating to post-quantum identities
 
@@ -44,7 +71,7 @@ on them. Re-sign and reissue split the move into
 steps, so the system keeps running while each identity is upgraded when you are
 ready:
 
-- **re-sign** changes only the issuer: the JWT is signed again by another key
+- **re-sign** changes only the issuer: the JWT is signed again (issued) by another key
   of its parent, such as a post-quantum signing key. The entity's key, ID and
   claims are unchanged, so nothing that refers to it changes.
 - **reissue** gives an entity a post-quantum key of its own. With
@@ -59,16 +86,19 @@ ready:
 | what changes | the issuer (`-K`) and the signature | the entity's own key |
 | claims | unchanged | unchanged |
 
-What a reissue does to the ID depends on the entity:
+What a reissue does to the identity depends on the entity:
 
-- **operator and user**: the ID comes from the key, so a new key is a new ID.
-- **account**: the existing ID is preserved. The account keeps its original
-  identity because the nats-server references it internally. The new key is
-  recorded in the account JWT as its principal key, and everything that refers
-  to the account by its ID keeps working.
+- **operator and user**: the identity is the key, so a new key is a new
+  identity (a new ID).
+- **account**: the identity is preserved. The account keeps its original ID
+  because the nats-server references it internally; the new key is recorded in
+  the account JWT as its principal key, and everything that refers to the
+  account by its ID keeps working.
 
-New accounts get an ID from their own key, which by default is ML-DSA-44 (an
-`APQ2…` ID).
+> **Note:** new accounts have a post-quantum identity. Once the operator is
+> post-quantum (step 1), a new account's identity is its own ML-DSA-44 key, so
+> its ID is an `APQ2…` ID; only existing accounts keep an Ed25519 ID after a
+> reissue.
 
 Re-signing is available as `nsc edit account --resign` and
 `nsc edit user --resign`. Reissuing is available as `nsc reissue operator`,
@@ -77,37 +107,86 @@ Re-signing is available as `nsc edit account --resign` and
 ## Before you start
 
 - **Back up the environment**: `nsc backup`.
-- **Servers** must support ML-DSA before any post-quantum JWT is deployed.
+- **Servers**: the migration needs a nats-server with ML-DSA support. For how to
+  deploy operator and account JWTs and when servers need a restart, see the
+  nats-server documentation and release notes.
 - **Clients**: users keep their Ed25519 keys until step 6, so clients are only
-  affected there (see Client support).
-- **Check after every step** with `nsc validate -A`. Without `-A`, validate only
-  checks the current account.
+  affected there. A client that connects with a post-quantum user key must
+  support post-quantum users: check your client's support before giving its user
+  a post-quantum key (you may have to rebuild the client with a newer NATS
+  library).
+- **Check after every change** with `nsc validate -A`. Without `-A`, validate
+  only checks the current account. An issue marked `!` blocks; fix it before
+  deploying.
 
 ### The JWTs in this guide
 
-Each step below ends with the decoded JWTs it changes (header, then payload),
-from a store with an operator O, an account A with a scoped signing key (role
-`svc`), a user `u` signed by A's principal key and a user `s` signed by the
-scoped key. Keys are shortened to their first six and last four characters.
-An ML-DSA public key is about 2,100 characters, so `sub` and `iss` hold a short
-ID derived from it (`OPQ2…`, `APQ2…`, `UPQ2…`), and `public_key` and
-`signing_keys` hold the full key.
+Each step shows how the JWTs it changes are decoded, and then a diff of the
+decoded JWT after each command. They come from a store with an operator O, an
+account A with a scoped signing key (role `svc`), a user `u` signed by A's
+principal key and a user `s` signed by the scoped key. To decode a JWT, pipe it
+from nsc to the [`jwt` CLI](https://github.com/PennockTech/jwt), which annotates
+each key with its type and algorithm:
 
-Before the migration, every JWT is signed with Ed25519:
+```
+nsc describe operator --raw | jwt decode -c -
+nsc describe account -n <account> --raw | jwt decode -c -
+nsc describe user -a <account> -n <user> --raw | jwt decode -c -
+```
 
-<details><summary>operator O JWT</summary>
+In the output shown here, keys are shortened to their first six and last four
+characters, and the decode warnings are left out. `…` marks lines left out:
+`jti` and `iat`, unchanged lines in diffs, and the default limits (`-1`) that
+nsc fills in when it re-encodes a JWT. An ML-DSA
+public key is about 2,100 characters, so the JWT carries two forms of it:
 
-```json
-{"typ": "JWT", "alg": "ed25519-nkey"}
+- `sub`, `iss` and `issuer_account` hold the short ID derived from the key.
+- `nats.public_key` holds the entity's own full key, from which its ID (`sub`)
+  is derived; a reissued account keeps its old ID in `sub` instead. Ed25519
+  entities don't have one.
+- `nats.signing_keys` (and the `key` of a scoped signing key) hold the full
+  public keys, not IDs. A JWT signed by one of them names its ID in `iss`;
+  `jwt decode` shows each full key's ID next to it.
+
+> **Tip:** how to read a post-quantum nkey:
+>
+> ```
+> O PQ 2 Q 6CPDWYZ…        OPQ2Q6CPDWYZ…  an operator ID (ML-DSA-44)
+> │ │  │ │
+> │ │  │ └─ Q or R: an ID (sub, iss) · A or B: a full public key (public_key)
+> │ │  └─── algorithm: 2 = ML-DSA-44 · 3 = ML-DSA-65 · 5 = ML-DSA-87
+> │ └────── PQ: post-quantum
+> └──────── role: O operator · A account · U user
+> ```
+>
+> A seed adds an `S` in front (`SOPQ2…`). An Ed25519 key is just its role letter
+> (`O…`, `A…`, `U…`), and is its own ID.
+
+Before the migration, every JWT is signed with Ed25519.
+
+## Step 1: the operator
+
+Look at the operator first:
+
+```
+nsc describe operator --raw | jwt decode -c -
+```
+
+```jsonc
+// JOSE header
 {
-  "jti": "5GXCZU…RYQQ",
-  "iat": 1797364066,
-  "iss": "OB2KRE…CQIU",
+  "typ": "JWT",
+  "alg": "ed25519-nkey"  // EdDSA, NATS JWT v2: NATS Ed25519 nkey signature
+}
+// JWT claims
+{
+  …
+  "iss": "ODYGB3…SJRQ",  // nkey: operator public key (Ed25519)
   "name": "O",
-  "sub": "OB2KRE…CQIU",
+  "sub": "ODYGB3…SJRQ",  // nkey: operator public key (Ed25519)
   "nats": {
     "signing_keys": [
-      "OBD5UV…XAZI"
+      "OALL3K…O7J3"  // nkey: operator public key (Ed25519)
     ],
     "type": "operator",
     "version": 2
@@ -115,18 +194,88 @@ Before the migration, every JWT is signed with Ed25519:
 }
 ```
 
-</details>
+Give the operator a new ML-DSA identity key, keeping the old one as a signing
+key:
 
-<details><summary>account A JWT</summary>
+```
+nsc reissue operator --alg mldsa44 --convert-to-signing-key
+```
 
-```json
-{"typ": "JWT", "alg": "ed25519-nkey"}
+- `--alg` is required: without it the operator is reissued with a new key of its
+  current algorithm.
+- `--convert-to-signing-key` keeps the old identity key as an operator signing
+  key, so accounts it signed stay valid and no account has to be re-signed.
+  Without it, nsc re-signs those accounts locally, and each re-signed account
+  JWT must be deployed before the new operator JWT.
+
+The JWT is now signed with ML-DSA; the operator has a new ID (`sub`, `iss`), its
+full ML-DSA key is in `public_key`, and the old identity key is a signing key:
+
+```diff
+   "typ": "JWT",
+-  "alg": "ed25519-nkey"  // EdDSA, NATS JWT v2: NATS Ed25519 nkey signature
++  "alg": "ML-DSA-44"  // ML-DSA, RFC 9964
+ }
+…
+ {
+-  "iss": "ODYGB3…SJRQ",  // nkey: operator public key (Ed25519)
++  "iss": "OPQ2Q3…Z4WA",  // nkey: operator ID (ML-DSA-44, hash of the public key)
+   "name": "O",
+-  "sub": "ODYGB3…SJRQ",  // nkey: operator public key (Ed25519)
++  "sub": "OPQ2Q3…Z4WA",  // nkey: operator ID (ML-DSA-44, hash of the public key)
+   "nats": {
++    "public_key": "OPQ2BC…DQGQ",  // nkey: operator public key (ML-DSA-44), ID OPQ2Q3…Z4WA
+     "signing_keys": [
+       "OALL3K…O7J3",  // nkey: operator public key (Ed25519)
++      "ODYGB3…SJRQ"  // nkey: operator public key (Ed25519)
+     ],
+```
+
+Add a new ML-DSA signing key, used to re-sign accounts in step 2:
+
+```
+nsc edit operator --sk generate --alg mldsa44
+```
+
+```diff
+       "ODYGB3…SJRQ",  // nkey: operator public key (Ed25519)
++      "OPQ2BB…LZOA"  // nkey: operator public key (ML-DSA-44), ID OPQ2Q6…5YVA
+```
+
+Check the change before deploying it:
+
+```
+nsc validate -A
+```
+
+## Step 2: re-sign accounts with the post-quantum operator key
+
+```
+nsc edit account -n <account> --resign -K <operator pq signing key>
+```
+
+The account keeps its key and its ID; only its signer changes. `-K` must be a
+current key of the operator: an operator signing key, or the operator identity
+key unless the operator requires signing keys.
+
+The account before the migration:
+
+```
+nsc describe account -n A --raw | jwt decode -c -
+```
+
+```jsonc
+// JOSE header
 {
-  "jti": "ZAVTD3…ZFWA",
-  "iat": 1797364066,
-  "iss": "OB2KRE…CQIU",
+  "typ": "JWT",
+  "alg": "ed25519-nkey"  // EdDSA, NATS JWT v2: NATS Ed25519 nkey signature
+}
+// JWT claims
+{
+  …
+  "iss": "ODYGB3…SJRQ",  // nkey: operator public key (Ed25519)
   "name": "A",
-  "sub": "ACKMFA…DDQI",
+  "sub": "ADMUSF…7U2O",  // nkey: account public key (Ed25519)
   "nats": {
     "limits": {
       "subs": -1,
@@ -141,7 +290,7 @@ Before the migration, every JWT is signed with Ed25519:
     "signing_keys": [
       {
         "kind": "user_scope",
-        "key": "AA3F2H…SJ4Q",
+        "key": "AC637Q…45I7",  // nkey: account public key (Ed25519)
         "role": "svc",
         "template": {
           "pub": {
@@ -165,167 +314,25 @@ Before the migration, every JWT is signed with Ed25519:
 }
 ```
 
-</details>
-
-<details><summary>user u JWT</summary>
-
-```json
-{"typ": "JWT", "alg": "ed25519-nkey"}
-{
-  "jti": "APC25P…XYCA",
-  "iat": 1797364066,
-  "iss": "ACKMFA…DDQI",
-  "name": "u",
-  "sub": "UBQ2U4…WV7C",
-  "nats": {
-    "pub": {},
-    "sub": {},
-    "subs": -1,
-    "data": -1,
-    "payload": -1,
-    "type": "user",
-    "version": 2
-  }
-}
-```
-
-</details>
-
-<details><summary>user s JWT</summary>
-
-```json
-{"typ": "JWT", "alg": "ed25519-nkey"}
-{
-  "jti": "W7ILQG…BAFQ",
-  "iat": 1797364066,
-  "iss": "AA3F2H…SJ4Q",
-  "name": "s",
-  "sub": "UCQDIW…7JYX",
-  "nats": {
-    "pub": {},
-    "sub": {},
-    "issuer_account": "ACKMFA…DDQI",
-    "type": "user",
-    "version": 2
-  }
-}
-```
-
-</details>
-
-## Step 1: the operator
-
-```
-# give the operator a new ML-DSA identity key, keeping the old one as a signing key
-nsc reissue operator --alg mldsa44 --convert-to-signing-key
-# add a new ML-DSA signing key, used to re-sign accounts in step 2
-nsc edit operator --sk generate --alg mldsa44
-```
-
-- The operator gets a new ML-DSA identity key. `--alg` is required: without it
-  the operator is reissued with a new key of its current algorithm.
-- `--convert-to-signing-key` keeps the old identity key as an operator signing
-  key, so accounts it signed stay valid and nothing else needs to be deployed.
-  Without it, nsc re-signs those accounts locally, and servers cut them off until
-  each re-signed account JWT is pushed.
-- The second command adds a post-quantum operator signing key, used to re-sign
-  accounts in step 2.
-
-Deploy the new operator JWT. A server picks up an operator identity change on
-restart; a configuration reload refuses it.
-
-After this step, the operator JWT is signed with ML-DSA and has a new ID; the
-old identity key and the new signing key are both signing keys:
-
-<details><summary>operator O JWT</summary>
-
-```json
-{"typ": "JWT", "alg": "ML-DSA-44"}
-{
-  "jti": "IVRC6X…KDSQ",
-  "iat": 1797364066,
-  "iss": "OPQ2RV…NJ6Q",
-  "name": "O",
-  "sub": "OPQ2RV…NJ6Q",
-  "nats": {
-    "public_key": "OPQ2BC…P4IQ",
-    "signing_keys": [
-      "OBD5UV…XAZI",
-      "OB2KRE…CQIU",
-      "OPQ2AL…YR4Q"
-    ],
-    "type": "operator",
-    "version": 2
-  }
-}
-```
-
-</details>
-
-## Step 2: re-sign accounts with the post-quantum operator key
-
-```
-nsc edit account -n <account> --resign -K <operator pq signing key>
-```
-
-The account keeps its key and its ID; only its signer changes. `-K` must be a
-current key of the operator: an operator signing key, or the operator identity
-key unless the operator requires signing keys. Push each account JWT.
-
 After this step, only the issuer of the account changes:
 
-<details><summary>account A JWT</summary>
-
-```json
-{"typ": "JWT", "alg": "ML-DSA-44"}
-{
-  "jti": "S2R4C4…YTGQ",
-  "iat": 1797364066,
-  "iss": "OPQ2QS…H5LA",
-  "name": "A",
-  "sub": "ACKMFA…DDQI",
-  "nats": {
-    "limits": {
-      "subs": -1,
-      "data": -1,
-      "payload": -1,
-      "imports": -1,
-      "exports": -1,
-      "wildcards": true,
-      "conn": -1,
-      "leaf": -1
-    },
-    "signing_keys": [
-      {
-        "kind": "user_scope",
-        "key": "AA3F2H…SJ4Q",
-        "role": "svc",
-        "template": {
-          "pub": {
-            "allow": [
-              "a.>"
-            ]
-          },
-          "sub": {},
-          "subs": -1,
-          "data": -1,
-          "payload": -1
-        },
-        "description": ""
-      }
-    ],
-    "default_permissions": {
-      "pub": {},
-      "sub": {}
-    },
-    "authorization": {},
-    "type": "account",
-    "version": 2
-  }
-}
+```diff
+   "typ": "JWT",
+-  "alg": "ed25519-nkey"  // EdDSA, NATS JWT v2: NATS Ed25519 nkey signature
++  "alg": "ML-DSA-44"  // ML-DSA, RFC 9964
+ }
+…
+ {
+-  "iss": "ODYGB3…SJRQ",  // nkey: operator public key (Ed25519)
++  "iss": "OPQ2Q6…5YVA",  // nkey: operator ID (ML-DSA-44, hash of the public key)
+   "name": "A",
 ```
 
-</details>
+Check the change before deploying it:
+
+```
+nsc validate -A
+```
 
 ## Step 3: give accounts a post-quantum key
 
@@ -347,9 +354,6 @@ Requires a post-quantum operator (step 1).
 - Under strict signing key usage, `--convert-to-signing-key` is not allowed:
   move users signed by the principal key to an account signing key first.
 
-Push each account JWT. If the system account is reissued, update
-`resolver_preload` in the server configuration with its new JWT.
-
 **Managed stores.** An account owner without the operator key can't reissue
 the account directly. `reissue account` writes a rotation request instead:
 
@@ -367,70 +371,45 @@ nsc reissue account -n <account> --request <account>-rotation.jwt [--convert-to-
 After this step, the account keeps its ID; the new key is its principal key,
 and the old identity key is a signing key:
 
-<details><summary>account A JWT</summary>
-
-```json
-{"typ": "JWT", "alg": "ML-DSA-44"}
-{
-  "jti": "S2R4C4…YTGQ",
-  "iat": 1797364066,
-  "iss": "OPQ2QS…H5LA",
-  "name": "A",
-  "sub": "ACKMFA…DDQI",
-  "nats": {
-    "public_key": "APQ2AE…O3IQ",
-    "limits": {
-      "subs": -1,
-      "data": -1,
-      "payload": -1,
-      "imports": -1,
-      "exports": -1,
-      "wildcards": true,
-      "conn": -1,
-      "leaf": -1
-    },
-    "signing_keys": [
-      {
-        "kind": "user_scope",
-        "key": "AA3F2H…SJ4Q",
-        "role": "svc",
-        "template": {
-          "pub": {
-            "allow": [
-              "a.>"
-            ]
-          },
-          "sub": {},
-          "subs": -1,
-          "data": -1,
-          "payload": -1
-        },
-        "description": ""
-      },
-      "ACKMFA…DDQI"
-    ],
-    "default_permissions": {
-      "pub": {},
-      "sub": {}
-    },
-    "authorization": {},
-    "type": "account",
-    "version": 2
-  }
-}
+```diff
+   "nats": {
++    "public_key": "APQ2AP…RVWA",  // nkey: account public key (ML-DSA-44), ID APQ2QM…A2SA
+     "limits": {
+…
+         "description": ""
+       },
++      "ADMUSF…7U2O"  // nkey: account public key (Ed25519)
+     ],
 ```
 
-</details>
+Check the change before deploying it:
+
+```
+nsc validate -A
+```
 
 ## Step 4: post-quantum account signing keys
 
-For each Ed25519 scoped signing key, add a post-quantum copy with the same scope:
+An account has two kinds of signing keys. An unscoped signing key is listed as
+a plain key in `signing_keys` and signs users with their own permissions. A
+scoped signing key is listed as an object (`"kind": "user_scope"`) with a `role`
+and a permission `template`: a user it signs gets the template's permissions and
+limits as defined in the account JWT, and can't have any of its own. `jwt decode` labels the scoped key's
+`key` an "account public key", as it is the same kind of nkey; the object around
+it is what makes it scoped.
+
+Users signed by a scoped signing key must be re-signed (step 5) by a key with
+the same permissions, or their permissions change. So for each Ed25519 scoped
+signing key, duplicate its role with a post-quantum key that gets a copy of its
+scope:
 
 ```
 nsc edit signing-key -a <account> --copy <old scoped key or role> --role <new role> --alg mldsa44
 ```
 
-The copy gets the same permissions, limits and description. For unscoped
+The new key gets a copy of the scope's permissions, limits and description.
+The two scopes are independent: editing one later doesn't change the other, so
+make any change to both until the old key is removed in step 7. For unscoped
 signing keys, add a new one:
 
 ```
@@ -442,79 +421,38 @@ A role names one signing key, so the copy needs a role no other key uses
 (possible through plain edits), `-K <role>` and `--sk <role>` are refused: pass
 the key's public key or ID instead.
 
-After this step, the scoped key has a post-quantum copy with the same template:
+After the copy, the scoped key has a post-quantum copy of its template:
 
-<details><summary>account A JWT</summary>
-
-```json
-{"typ": "JWT", "alg": "ML-DSA-44"}
-{
-  "jti": "S2R4C4…YTGQ",
-  "iat": 1797364066,
-  "iss": "OPQ2QS…H5LA",
-  "name": "A",
-  "sub": "ACKMFA…DDQI",
-  "nats": {
-    "public_key": "APQ2AE…O3IQ",
-    "limits": {
-      "subs": -1,
-      "data": -1,
-      "payload": -1,
-      "imports": -1,
-      "exports": -1,
-      "wildcards": true,
-      "conn": -1,
-      "leaf": -1
-    },
-    "signing_keys": [
-      {
-        "kind": "user_scope",
-        "key": "AA3F2H…SJ4Q",
-        "role": "svc",
-        "template": {
-          "pub": {
-            "allow": [
-              "a.>"
-            ]
-          },
-          "sub": {},
-          "subs": -1,
-          "data": -1,
-          "payload": -1
-        },
-        "description": ""
-      },
-      "ACKMFA…DDQI",
-      {
-        "kind": "user_scope",
-        "key": "APQ2BL…ZGOA",
-        "role": "svc-pq",
-        "template": {
-          "pub": {
-            "allow": [
-              "a.>"
-            ]
-          },
-          "sub": {},
-          "subs": -1,
-          "data": -1,
-          "payload": -1
-        },
-        "description": ""
-      }
-    ],
-    "default_permissions": {
-      "pub": {},
-      "sub": {}
-    },
-    "authorization": {},
-    "type": "account",
-    "version": 2
-  }
-}
+```diff
+       "ADMUSF…7U2O",  // nkey: account public key (Ed25519)
++      {
++        "kind": "user_scope",
++        "key": "APQ2BW…2WTA",  // nkey: account public key (ML-DSA-44), ID APQ2RA…6P3Q
++        "role": "svc-pq",
++        "template": {
++          "pub": {
++            "allow": [
++              "a.>"
++            ]
++          },
++          "sub": {},
+…
++        },
++        "description": ""
++      }
 ```
 
-</details>
+and the unscoped key:
+
+```diff
++      "APQ2BQ…GKPA",  // nkey: account public key (ML-DSA-44), ID APQ2QS…PFLQ
+```
+
+Check the change before deploying it:
+
+```
+nsc validate -A
+```
 
 ## Step 5: re-sign users with post-quantum keys
 
@@ -524,8 +462,10 @@ nsc edit user -a <account> -n <user> --resign -K <account pq key or role>
 
 The user keeps its key; its JWT is now signed by a post-quantum key. Re-sign a
 user signed by a scoped key with its post-quantum copy from step 4 (for example
-`-K svc-pq`), so it keeps the same scope. A user with its own permissions can't
-move to a scoped key. Moving a scoped user to an unscoped key is allowed, but
+`-K svc-pq`), so it keeps the same permissions. A user signed by an unscoped key can't
+be re-signed by a scoped key: it has limits of its own (nsc sets default limits
+on every unscoped user), and a scoped user can have neither permissions nor
+limits. Moving a scoped user to an unscoped key is allowed, but
 nsc warns: the scope no longer applies, and a user with no permissions of its
 own gets full access to the account.
 
@@ -533,55 +473,64 @@ nsc rewrites the user's creds file. Distribute it. The old JWT stays valid as
 long as its signer is still a key of the account, so clients can switch over
 at their own pace.
 
-After this step, only the issuers change. The account ID is no longer the key
-that signs, so every user names its account in `issuer_account`:
+A user before the migration:
 
-<details><summary>user u JWT</summary>
+```
+nsc describe user -a A -n u --raw | jwt decode -c -
+```
 
-```json
-{"typ": "JWT", "alg": "ML-DSA-44"}
+```jsonc
+// JOSE header
 {
-  "jti": "TQUMTT…XXFQ",
-  "iat": 1797364066,
-  "iss": "APQ2QY…XOTA",
+  "typ": "JWT",
+  "alg": "ed25519-nkey"  // EdDSA, NATS JWT v2: NATS Ed25519 nkey signature
+}
+// JWT claims
+{
+  …
+  "iss": "ADMUSF…7U2O",  // nkey: account public key (Ed25519)
   "name": "u",
-  "sub": "UBQ2U4…WV7C",
+  "sub": "UDTFQH…CYJ3",  // nkey: user public key (Ed25519)
   "nats": {
     "pub": {},
     "sub": {},
     "subs": -1,
     "data": -1,
     "payload": -1,
-    "issuer_account": "ACKMFA…DDQI",
     "type": "user",
     "version": 2
   }
 }
 ```
 
-</details>
+After this step, only the issuers change. The account ID is no longer the key
+that signs, so every user names its account in `issuer_account`:
 
-<details><summary>user s JWT</summary>
-
-```json
-{"typ": "JWT", "alg": "ML-DSA-44"}
-{
-  "jti": "UYGIOH…N54A",
-  "iat": 1797364066,
-  "iss": "APQ2RJ…L2LA",
-  "name": "s",
-  "sub": "UCQDIW…7JYX",
-  "nats": {
-    "pub": {},
-    "sub": {},
-    "issuer_account": "ACKMFA…DDQI",
-    "type": "user",
-    "version": 2
-  }
-}
+```diff
+-  "alg": "ed25519-nkey"  // EdDSA, NATS JWT v2: NATS Ed25519 nkey signature
++  "alg": "ML-DSA-44"  // ML-DSA, RFC 9964
+…
+-  "iss": "ADMUSF…7U2O",  // nkey: account public key (Ed25519)
++  "iss": "APQ2QS…PFLQ",  // nkey: account ID (ML-DSA-44, hash of the public key)
+…
++    "issuer_account": "ADMUSF…7U2O",  // nkey: account public key (Ed25519)
 ```
 
-</details>
+The scoped user `s`, re-signed with `-K svc-pq`:
+
+```diff
+-  "alg": "ed25519-nkey"  // EdDSA, NATS JWT v2: NATS Ed25519 nkey signature
++  "alg": "ML-DSA-44"  // ML-DSA, RFC 9964
+…
+-  "iss": "AC637Q…45I7",  // nkey: account public key (Ed25519)
++  "iss": "APQ2RA…6P3Q",  // nkey: account ID (ML-DSA-44, hash of the public key)
+```
+
+Check the change before deploying it:
+
+```
+nsc validate -A
+```
 
 ## Step 6: give users a post-quantum key (optional)
 
@@ -590,7 +539,7 @@ nsc reissue user -a <account> -n <user>
 ```
 
 Users signed by an ML-DSA key may stay Ed25519; this step is only needed for
-post-quantum user keys. Check client support first (see Client support).
+post-quantum user keys. Check your clients support post-quantum users first.
 
 - The user keeps its name, claims and signer and gets a new key, which follows
   the signer's algorithm (`--alg` overrides it). A post-quantum user under an
@@ -604,54 +553,25 @@ post-quantum user keys. Check client support first (see Client support).
 
 After this step, each user has an ML-DSA key and a new ID:
 
-<details><summary>user u JWT</summary>
-
-```json
-{"typ": "JWT", "alg": "ML-DSA-44"}
-{
-  "jti": "4DYORN…HA4Q",
-  "iat": 1797364066,
-  "iss": "APQ2QY…XOTA",
-  "name": "u",
-  "sub": "UPQ2RU…RPIA",
-  "nats": {
-    "pub": {},
-    "sub": {},
-    "subs": -1,
-    "data": -1,
-    "payload": -1,
-    "public_key": "UPQ2BU…W5CQ",
-    "issuer_account": "ACKMFA…DDQI",
-    "type": "user",
-    "version": 2
-  }
-}
+```diff
+-  "sub": "UDTFQH…CYJ3",  // nkey: user public key (Ed25519)
++  "sub": "UPQ2RM…XCWQ",  // nkey: user ID (ML-DSA-44, hash of the public key)
+…
++    "public_key": "UPQ2BS…AERQ",  // nkey: user public key (ML-DSA-44), ID UPQ2RM…XCWQ
 ```
 
-</details>
-
-<details><summary>user s JWT</summary>
-
-```json
-{"typ": "JWT", "alg": "ML-DSA-44"}
-{
-  "jti": "V3U2RR…G4EA",
-  "iat": 1797364066,
-  "iss": "APQ2RJ…L2LA",
-  "name": "s",
-  "sub": "UPQ2QV…GBTA",
-  "nats": {
-    "pub": {},
-    "sub": {},
-    "public_key": "UPQ2BT…XWUQ",
-    "issuer_account": "ACKMFA…DDQI",
-    "type": "user",
-    "version": 2
-  }
-}
+```diff
+-  "sub": "UAN6XD…O2VE",  // nkey: user public key (Ed25519)
++  "sub": "UPQ2Q4…CFCQ",  // nkey: user ID (ML-DSA-44, hash of the public key)
+…
++    "public_key": "UPQ2AJ…IGRQ",  // nkey: user public key (ML-DSA-44), ID UPQ2Q4…CFCQ
 ```
 
-</details>
+Check the change before deploying it:
+
+```
+nsc validate -A
+```
 
 ## Step 7: remove the old Ed25519 keys
 
@@ -671,98 +591,38 @@ users are still signed by a removed key; run `nsc validate -A` before deploying.
 
 After this step, only ML-DSA keys are left:
 
-<details><summary>operator O JWT</summary>
-
-```json
-{"typ": "JWT", "alg": "ML-DSA-44"}
-{
-  "jti": "IVRC6X…KDSQ",
-  "iat": 1797364066,
-  "iss": "OPQ2RV…NJ6Q",
-  "name": "O",
-  "sub": "OPQ2RV…NJ6Q",
-  "nats": {
-    "public_key": "OPQ2BC…P4IQ",
-    "signing_keys": [
-      "OPQ2AL…YR4Q"
-    ],
-    "type": "operator",
-    "version": 2
-  }
-}
+```diff
+-      {
+-        "kind": "user_scope",
+-        "key": "AC637Q…45I7",  // nkey: account public key (Ed25519)
+-        "role": "svc",
+-        "template": {
+-          "pub": {
+-            "allow": [
+-              "a.>"
+-            ]
+-          },
+-          "sub": {},
+…
+-        },
+-        "description": ""
+-      },
+-      "ADMUSF…7U2O",  // nkey: account public key (Ed25519)
 ```
 
-</details>
-
-<details><summary>account A JWT</summary>
-
-```json
-{"typ": "JWT", "alg": "ML-DSA-44"}
-{
-  "jti": "S2R4C4…YTGQ",
-  "iat": 1797364066,
-  "iss": "OPQ2QS…H5LA",
-  "name": "A",
-  "sub": "ACKMFA…DDQI",
-  "nats": {
-    "public_key": "APQ2AE…O3IQ",
-    "limits": {
-      "subs": -1,
-      "data": -1,
-      "payload": -1,
-      "imports": -1,
-      "exports": -1,
-      "wildcards": true,
-      "conn": -1,
-      "leaf": -1,
-      "streams": -1,
-      "consumer": -1,
-      "max_ack_pending": -1,
-      "mem_max_stream_bytes": -1,
-      "disk_max_stream_bytes": -1
-    },
-    "signing_keys": [
-      {
-        "kind": "user_scope",
-        "key": "APQ2BL…ZGOA",
-        "role": "svc-pq",
-        "template": {
-          "pub": {
-            "allow": [
-              "a.>"
-            ]
-          },
-          "sub": {},
-          "subs": -1,
-          "data": -1,
-          "payload": -1
-        },
-        "description": ""
-      }
-    ],
-    "default_permissions": {
-      "pub": {},
-      "sub": {}
-    },
-    "authorization": {},
-    "type": "account",
-    "version": 2
-  }
-}
+```diff
+-      "OALL3K…O7J3",  // nkey: operator public key (Ed25519)
+-      "ODYGB3…SJRQ",  // nkey: operator public key (Ed25519)
 ```
 
-</details>
-
-The account ID (`sub`, `ACKMFA…DDQI`) stays: it is the account's identity, not a key the
+The account ID (`sub`, `ADMUSF…7U2O`) stays: it is the account's identity, not a key the
 account signs with.
 
-## Client support
+Check the change before deploying it:
 
-A post-quantum user signs the server's connect nonce with the client
-authentication context. A client library that signs it like an Ed25519 nonce is
-refused with `Authorization Violation`. `nsc tool` does this correctly. Check
-each client library before giving users post-quantum keys, in a new environment
-or in step 6.
+```
+nsc validate -A
+```
 
 ## After the migration
 
