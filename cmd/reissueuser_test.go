@@ -214,17 +214,17 @@ func Test_ReissueUserScopeRules(t *testing.T) {
 	require.Equal(t, store.CanonicalKeyID(scoped), uc.Issuer)
 	require.True(t, uc.HasEmptyPermissions())
 
-	// scoped -> unscoped is refused, and nothing changes
+	// scoped -> a non-scoped signing key is allowed, with a warning
+	out, err := ExecuteCmd(HoistRootFlags(createReIssueUserCmd()), "--account", "A", "--name", "S", "-K", unscoped)
+	require.NoError(t, err)
+	require.Contains(t, out.Out+out.Err, "full access to the account")
+	moved, err := ts.Store.ReadUserClaim("A", "S")
+	require.NoError(t, err)
+	require.NotEqual(t, uc.Subject, moved.Subject)
+	require.Equal(t, store.CanonicalKeyID(unscoped), moved.Issuer)
+
 	keys, err := ts.KeyStore.AllKeys()
 	require.NoError(t, err)
-	for _, k := range []string{ac.Subject, unscoped} {
-		_, err := ExecuteCmd(HoistRootFlags(createReIssueUserCmd()), "--account", "A", "--name", "S", "-K", k)
-		require.Error(t, err)
-		require.Contains(t, err.Error(), "full access to the account")
-		after, err := ts.Store.ReadUserClaim("A", "S")
-		require.NoError(t, err)
-		require.Equal(t, uc.Subject, after.Subject)
-	}
 
 	// unscoped user with permissions -> scoped key is refused
 	_, err = ExecuteCmd(HoistRootFlags(createReIssueUserCmd()), "--account", "A", "--name", "N", "-K", scoped)

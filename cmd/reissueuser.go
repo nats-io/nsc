@@ -81,12 +81,13 @@ type ReIssueUserParams struct {
 	algStr     string
 	newKeyPath string
 
-	claim     *jwt.UserClaims
-	ac        *jwt.AccountClaims
-	newUserKP nkeys.KeyPair
-	newKeyGen bool
-	withKey   bool
-	algChange string
+	claim       *jwt.UserClaims
+	ac          *jwt.AccountClaims
+	newUserKP   nkeys.KeyPair
+	newKeyGen   bool
+	withKey     bool
+	algChange   string
+	scopeChange string
 }
 
 func (p *ReIssueUserParams) SetDefaults(ctx ActionCtx) error {
@@ -171,7 +172,7 @@ func (p *ReIssueUserParams) Validate(ctx ActionCtx) error {
 
 	// the scope rules, checked on a copy as the scope check sets the issuer
 	uc := *p.claim
-	if err := checkUserScopeDowngrade(p.ac, p.claim.Issuer, p.signerKP, &uc); err != nil {
+	if p.scopeChange, err = userScopeDowngradeWarning(p.ac, p.claim.Issuer, p.signerKP, &uc); err != nil {
 		return err
 	}
 	if err := checkUserForScope(ctx, p.AccountContextParams.Name, p.signerKP, &uc); err != nil {
@@ -279,6 +280,9 @@ func (p *ReIssueUserParams) Run(ctx ActionCtx) (store.Status, error) {
 	}
 	if p.algChange != "" {
 		r.AddWarning("%s", p.algChange)
+	}
+	if p.scopeChange != "" {
+		r.AddWarning("%s", p.scopeChange)
 	}
 
 	rs, err := s.StoreClaim([]byte(token))
