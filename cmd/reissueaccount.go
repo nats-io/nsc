@@ -53,7 +53,7 @@ If the outgoing principal key is lost, use --force. The owner then signs the req
 with the new key, which proves only that the owner has the new key. The operator must
 identify the sender by other means and must also use --force to accept that request.`,
 		Example: `nsc reissue account -n A --alg mldsa44
-nsc reissue account -n A --alg mldsa44 --keep-previous-signing-key
+nsc reissue account -n A --alg mldsa44 --convert-to-signing-key
 nsc reissue account -n A -o A-rotation.jwt --expires 1h
 nsc reissue account -n A --request A-rotation.jwt`,
 		Args:         cobra.MaximumNArgs(1),
@@ -66,7 +66,7 @@ nsc reissue account -n A --request A-rotation.jwt`,
 	cmd.Flags().StringVarP(&params.AccountContextParams.Name, "name", "n", "", "account to reissue")
 	cmd.Flags().StringVarP(&params.accountFlag, "account", "a", "", "account to reissue")
 	cmd.Flags().StringVar(&params.algStr, "alg", "", "post-quantum key algorithm (mldsa44, mldsa65, mldsa87)")
-	cmd.Flags().BoolVar(&params.keepPreviousSigningKey, "keep-previous-signing-key", false, "retain outgoing principal key in signing_keys during transition (forbidden under strict signing key mode)")
+	cmd.Flags().BoolVar(&params.convertToSigningKey, "convert-to-signing-key", false, "turn the outgoing principal key into a signing key during the transition (forbidden under strict signing key mode)")
 	cmd.Flags().StringVar(&params.newKeyPath, "new-key", "", "optional seed or path to seed for the incoming post-quantum account principal key")
 	cmd.Flags().StringVar(&params.oldKeyPath, "old-key", "", "optional seed or path to seed for the outgoing account principal key")
 	cmd.Flags().StringVarP(&params.outputFile, "output-file", "o", "", "write the reissued Account JWT, or in a managed store the rotation request, to file ('--' for stdout)")
@@ -84,15 +84,15 @@ func init() {
 type ReIssueAccountParams struct {
 	AccountContextParams
 	SignerParams
-	accountFlag            string
-	algStr                 string
-	keepPreviousSigningKey bool
-	newKeyPath             string
-	oldKeyPath             string
-	outputFile             string
-	requestFile            string
-	expires                string
-	force                  bool
+	accountFlag         string
+	algStr              string
+	convertToSigningKey bool
+	newKeyPath          string
+	oldKeyPath          string
+	outputFile          string
+	requestFile         string
+	expires             string
+	force               bool
 
 	op         *jwt.OperatorClaims
 	claim      *jwt.AccountClaims
@@ -156,8 +156,8 @@ func (p *ReIssueAccountParams) Validate(ctx ActionCtx) error {
 		return errors.New("a managed store cannot apply a rotation request; send the request to the operator")
 	case managed && p.outputFile == "":
 		return errors.New("managed stores require --output-file to write the account rotation request")
-	case managed && p.keepPreviousSigningKey:
-		return errors.New("--keep-previous-signing-key is for the operator, when it applies the rotation request")
+	case managed && p.convertToSigningKey:
+		return errors.New("--convert-to-signing-key is for the operator, when it applies the rotation request")
 	case !managed && ctx.CurrentCmd().Flags().Changed("expires"):
 		return errors.New("--expires sets the lifetime of a rotation request, which only a managed store writes")
 	case p.requestFile != "" && (p.newKeyPath != "" || p.oldKeyPath != "" || p.algStr != ""):
@@ -166,8 +166,8 @@ func (p *ReIssueAccountParams) Validate(ctx ActionCtx) error {
 		return errors.New("--force is for a lost outgoing key and cannot be combined with --old-key")
 	}
 
-	if p.keepPreviousSigningKey && (p.op.StrictSigningKeyUsage || p.claim.StrictSigningKeyUsage) {
-		return errors.New("--keep-previous-signing-key is not allowed when strict signing key usage is enabled")
+	if p.convertToSigningKey && (p.op.StrictSigningKeyUsage || p.claim.StrictSigningKeyUsage) {
+		return errors.New("--convert-to-signing-key is not allowed when strict signing key usage is enabled")
 	}
 
 	// Resolve operator signer in non-managed stores. When -K is omitted, prefer
@@ -345,7 +345,7 @@ func (p *ReIssueAccountParams) Run(ctx ActionCtx) (store.Status, error) {
 	if err := nextAC.SetPrincipal(newPub); err != nil {
 		return nil, fmt.Errorf("failed to update account principal key: %w", err)
 	}
-	if p.keepPreviousSigningKey && oldPrincipalPub != "" {
+	if p.convertToSigningKey && oldPrincipalPub != "" {
 		nextAC.SigningKeys.Add(oldPrincipalPub)
 	}
 	outJWT, err := nextAC.Encode(p.signerKP)
@@ -366,7 +366,7 @@ func (p *ReIssueAccountParams) Run(ctx ActionCtx) (store.Status, error) {
 	// Find the users that the outgoing principal key signed while the stored
 	// account still lists that key. After the store, they do not verify.
 	var stranded []string
-	if !p.keepPreviousSigningKey {
+	if !p.convertToSigningKey {
 		stranded = usersByIssuer(s, nextAC.Name)[oldPrincipalID]
 	}
 	if err := s.StoreRaw([]byte(outJWT)); err != nil {
@@ -378,14 +378,14 @@ func (p *ReIssueAccountParams) Run(ctx ActionCtx) (store.Status, error) {
 	if p.force {
 		r.AddWarning("rotated account %q without proof from the outgoing principal key %q (--force)", nextAC.Name, oldPrincipalID)
 	}
-	if p.keepPreviousSigningKey {
+	if p.convertToSigningKey {
 		r.AddOK("retained outgoing principal key %q in signing_keys", oldPrincipalID)
 		if !nkeys.Algorithm(oldPrincipalID).IsPostQuantum() {
 			r.AddWarning("outgoing classical key %q was retained in signing_keys for transition; remove it via `nsc edit account %s --rm-sk %s` once users and activations migrate",
 				oldPrincipalID, nextAC.Name, oldPrincipalID)
 		}
 	} else if len(stranded) > 0 {
-		r.AddWarning("%d user(s) (%s) in account %q were signed by outgoing principal key %q and will fail authentication until re-issued; to accept them again add the outgoing principal key back as a signing key with `nsc edit account -n %s --sk %s` (or re-run with --keep-previous-signing-key)",
+		r.AddWarning("%d user(s) (%s) in account %q were signed by outgoing principal key %q and will fail authentication until re-issued; to accept them again add the outgoing principal key back as a signing key with `nsc edit account -n %s --sk %s` (or re-run with --convert-to-signing-key)",
 			len(stranded), strings.Join(stranded, ", "), nextAC.Name, oldPrincipalID, nextAC.Name, oldPrincipalPub)
 	}
 	if p.op.SystemAccount == nextAC.Subject {

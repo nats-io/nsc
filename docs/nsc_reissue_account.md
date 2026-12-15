@@ -34,7 +34,7 @@ nsc reissue account [flags]
 
 ```
 nsc reissue account -n A --alg mldsa44
-nsc reissue account -n A --alg mldsa44 --keep-previous-signing-key
+nsc reissue account -n A --alg mldsa44 --convert-to-signing-key
 nsc reissue account -n A -o A-rotation.jwt --expires 1h
 nsc reissue account -n A --request A-rotation.jwt
 ```
@@ -44,10 +44,10 @@ nsc reissue account -n A --request A-rotation.jwt
 ```
   -a, --account string                           account to reissue
       --alg string                               post-quantum key algorithm (mldsa44, mldsa65, mldsa87)
+      --convert-to-signing-key[=true|false]      turn the outgoing principal key into a signing key during the transition (forbidden under strict signing key mode)
       --expires string                           lifetime of the rotation request that a managed store writes (e.g. 15m, 1h, 1d) (default "1h")
       --force[=true|false]                       rotate without proof from the outgoing principal key, for a lost key: write a request signed by the new key, or accept such a request
   -h, --help[=true|false]                        help for account
-      --keep-previous-signing-key[=true|false]   retain outgoing principal key in signing_keys during transition (forbidden under strict signing key mode)
   -n, --name string                              account to reissue
       --new-key string                           optional seed or path to seed for the incoming post-quantum account principal key
       --old-key string                           optional seed or path to seed for the outgoing account principal key

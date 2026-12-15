@@ -303,7 +303,7 @@ func Test_PQ2AccountRotationImmutableSubAndImportRotation(t *testing.T) {
 
 	// Rotate account A principal key: A_old -> P1 (ML-DSA-44), keeping A_old in signing_keys.
 	rot1File := filepath.Join(ts.Dir, "acc_rot1.jwt")
-	rotOut, err := ExecuteCmd(createReIssueAccountCmd(), "--name", "A", "--alg", "mldsa44", "--keep-previous-signing-key", "-o", rot1File)
+	rotOut, err := ExecuteCmd(createReIssueAccountCmd(), "--name", "A", "--alg", "mldsa44", "--convert-to-signing-key", "-o", rot1File)
 	require.NoError(t, err)
 	require.Contains(t, rotOut.Out, "ID "+origSub+" unchanged")
 	require.Contains(t, rotOut.Err+rotOut.Out, "outgoing classical key")
@@ -595,7 +595,7 @@ func Test_PQ2AuditRegressions(t *testing.T) {
 		require.NoError(t, err)
 
 		// Regression (Jeff P2): `reissue account` MUST auto-select PQ O_new even though A.Issuer is classical O_old!
-		// Also warns that u_old will be invalidated when --keep-previous-signing-key is omitted (Vadim P2 #8).
+		// Also warns that u_old will be invalidated when --convert-to-signing-key is omitted (Vadim P2 #8).
 		reOut, err := ExecuteCmd(createReIssueAccountCmd(), "--name", "A", "--alg", "mldsa44")
 		require.NoError(t, err)
 		require.Contains(t, reOut.Err+reOut.Out, "will fail authentication")
@@ -868,12 +868,12 @@ func Test_PQ2PerAccountStrictSigningKeys(t *testing.T) {
 	_, err = ExecuteCmd(actCmd3, "--account", "A", "--subject", "sec.a", "--target-account", targetID, "-K", skID)
 	require.NoError(t, err)
 
-	// Account rotation with --keep-previous-signing-key MUST be rejected under Account.StrictSigningKeyUsage!
-	_, err = ExecuteCmd(createReIssueAccountCmd(), "--name", "A", "--alg", "mldsa65", "--keep-previous-signing-key")
+	// Account rotation with --convert-to-signing-key MUST be rejected under Account.StrictSigningKeyUsage!
+	_, err = ExecuteCmd(createReIssueAccountCmd(), "--name", "A", "--alg", "mldsa65", "--convert-to-signing-key")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "strict signing key usage")
 
-	// Account rotation WITHOUT --keep-previous-signing-key succeeds under Account.StrictSigningKeyUsage!
+	// Account rotation WITHOUT --convert-to-signing-key succeeds under Account.StrictSigningKeyUsage!
 	_, err = ExecuteCmd(createReIssueAccountCmd(), "--name", "A", "--alg", "mldsa65")
 	require.NoError(t, err)
 	acAfter, err := ts.Store.ReadAccountClaim("A")
@@ -1166,13 +1166,13 @@ func Test_PQ2ReissueOperatorAndAccountEdgeCases(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "already registered in account signing_keys")
 
-	// Rotate account with explicit --old-key, --new-key, and --keep-previous-signing-key=false (triggers stranded-user warning).
+	// Rotate account with explicit --old-key, --new-key, and --convert-to-signing-key=false (triggers stranded-user warning).
 	aOldSeed, err := ts.KeyStore.GetSeed(acA.PrincipalID())
 	require.NoError(t, err)
 	aNewKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA65)
 	require.NoError(t, err)
 	aNewSeed, _ := aNewKP.Seed()
-	rotAccOut, err := ExecuteCmd(createReIssueAccountCmd(), "--name", "A", "--old-key", aOldSeed, "--new-key", string(aNewSeed), "--keep-previous-signing-key=false")
+	rotAccOut, err := ExecuteCmd(createReIssueAccountCmd(), "--name", "A", "--old-key", aOldSeed, "--new-key", string(aNewSeed), "--convert-to-signing-key=false")
 	require.NoError(t, err)
 	require.Contains(t, rotAccOut.Out+rotAccOut.Err, "will fail authentication until re-issued")
 	require.Contains(t, rotAccOut.Out+rotAccOut.Err, "`nsc edit account -n A --sk "+acA.PrincipalPublicKey()+"`")
@@ -1900,8 +1900,8 @@ func Test_PQ2AccountRotationRequest(t *testing.T) {
 	// decide whether the old key stays as a signing key.
 	_, err = ExecuteCmd(createReIssueAccountCmd(), "--name", "A", "--request", reqFile(accA))
 	require.ErrorContains(t, err, "managed store cannot apply")
-	_, err = ExecuteCmd(createReIssueAccountCmd(), "--name", "A", "-o", reqFile(accA), "--keep-previous-signing-key")
-	require.ErrorContains(t, err, "--keep-previous-signing-key is for the operator")
+	_, err = ExecuteCmd(createReIssueAccountCmd(), "--name", "A", "-o", reqFile(accA), "--convert-to-signing-key")
+	require.ErrorContains(t, err, "--convert-to-signing-key is for the operator")
 	_, err = ExecuteCmd(createReIssueAccountCmd(), "--name", "A", "-o", reqFile(accA), "--expires", "bad")
 	require.ErrorContains(t, err, "invalid --expires")
 	_, err = ExecuteCmd(createReIssueAccountCmd(), "--name", "A", "-o", reqFile(accA), "--expires", "2000-01-01")
@@ -1981,7 +1981,7 @@ func Test_PQ2AccountRotationRequest(t *testing.T) {
 	before, err := tsOp.Store.ReadAccountClaim("C")
 	require.NoError(t, err)
 	require.Equal(t, accC.claim.PrincipalID(), before.PrincipalID())
-	out, err = ExecuteCmd(createReIssueAccountCmd(), "--name", "C", "--request", reqFile(accC), "--force", "--keep-previous-signing-key")
+	out, err = ExecuteCmd(createReIssueAccountCmd(), "--name", "C", "--request", reqFile(accC), "--force", "--convert-to-signing-key")
 	require.NoError(t, err)
 	require.Contains(t, out.Out+out.Err, "without proof from the outgoing principal key")
 	got, err := tsOp.Store.ReadAccountClaim("C")
