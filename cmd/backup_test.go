@@ -118,7 +118,7 @@ func buildFullStore(t *testing.T, alg string) *TestStore {
 	nscRun(t, "add", "import", "--account", "B", "--token", act, "--name", "svc", "--local-subject", "svc.>")
 	nscRun(t, "revocations", "add-user", "--account", "A", "--name", "ua")
 	if alg != "ed25519" {
-		nscRun(t, "reissue", "account", "--name", "B", "--keep-previous-signing-key")
+		nscRun(t, "reissue", "account", "--name", "B", "--convert-to-signing-key")
 		nscRun(t, "add", "user", "--account", "B", "--name", "ub2")
 	}
 	return ts
