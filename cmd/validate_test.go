@@ -14,6 +14,7 @@
 package cmd
 
 import (
+	"fmt"
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nsc/v2/cmd/store"
 	"github.com/stretchr/testify/require"
@@ -225,4 +226,40 @@ func Test_ValidateJsSys(t *testing.T) {
 	out, err := ExecuteInteractiveCmd(HoistRootFlags(createValidateCommand()), []interface{}{1}, []string{}...)
 	require.Error(t, err)
 	require.Contains(t, out.Out, "JetStream should not be enabled for system account")
+}
+
+func Test_ValidateAuthCalloutUserNotInStore(t *testing.T) {
+	ts := NewTestStore(t, "O")
+	defer ts.Done(t)
+	ts.AddAccount(t, "A")
+	ts.AddUser(t, "A", "svc")
+	uc, err := ts.Store.ReadUserClaim("A", "svc")
+	require.NoError(t, err)
+	old := uc.Subject
+	_, err = ExecuteCmd(createEditAuthorizationCallout(), "--account", "A", "--auth-user", old)
+	require.NoError(t, err)
+
+	// the auth callout user is a user of the account
+	out, err := ExecuteCmd(createValidateCommand(), "--all-accounts")
+	require.NoError(t, err)
+	require.NotContains(t, out.Out+out.Err, "auth callout user")
+
+	// reissuing the user leaves the account listing the outgoing key
+	_, err = ExecuteCmd(createReIssueUserCmd(), "--account", "A", "--name", "svc")
+	require.NoError(t, err)
+	uc, err = ts.Store.ReadUserClaim("A", "svc")
+	require.NoError(t, err)
+	require.NotEqual(t, old, uc.Subject)
+
+	out, err = ExecuteCmd(createValidateCommand(), "--all-accounts")
+	require.NoError(t, err, "a warning doesn't fail validate")
+	require.Contains(t, out.Out+out.Err, fmt.Sprintf("auth callout user %q is not a user of the account in this store", old))
+	require.Contains(t, out.Out+out.Err, "--rm-auth-user "+old)
+
+	// pointing the account at the new key clears it
+	_, err = ExecuteCmd(createEditAuthorizationCallout(), "--account", "A", "--auth-user", uc.Subject, "--rm-auth-user", old)
+	require.NoError(t, err)
+	out, err = ExecuteCmd(createValidateCommand(), "--all-accounts")
+	require.NoError(t, err)
+	require.NotContains(t, out.Out+out.Err, "auth callout user")
 }
