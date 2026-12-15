@@ -597,9 +597,10 @@ post-quantum user keys. Check client support first (see Client support).
   Ed25519 signer is refused.
 - A generated key is stored and the creds file is rewritten. `--new-key <seed or
   path>` uses your own key: nsc does not store it and writes no creds file.
-- Revocations are not changed. The old creds stay valid until the old user key
-  is revoked (`nsc revocations add-user -a <account> -u <old key>`), its JWT
-  expires, or its signer is removed in step 7.
+- Revocations are not changed. The old user key's JWT was re-signed in step 5
+  by a post-quantum key, which step 7 keeps, so creds with the old key stay
+  authorized until the key is revoked (`nsc revocations add-user -a <account>
+  -u <old key>`) or its JWT expires. Revoke it once clients use the new creds.
 
 After this step, each user has an ML-DSA key and a new ID:
 
@@ -662,10 +663,11 @@ nsc edit operator --rm-sk <old key>
 ```
 
 Remove the old principal keys kept by `--convert-to-signing-key`, and the old
-signing keys. Everything those keys signed stops working once the change is
-deployed, which also cuts off old creds without revoking users one by one. nsc
-warns when accounts or users are still signed by a removed key; run
-`nsc validate -A` before deploying.
+signing keys. Once the change is deployed, anything a removed key signed is no
+longer authorized: an account or user whose JWT was issued by a removed key
+fails, since its issuer is no longer a key of the operator or account. JWTs
+signed by the post-quantum keys are not affected. nsc warns when accounts or
+users are still signed by a removed key; run `nsc validate -A` before deploying.
 
 After this step, only ML-DSA keys are left:
 
