@@ -433,6 +433,14 @@ func (p *EditAccountParams) Load(ctx ActionCtx) error {
 		p.subscriptions = NumberParams(p.claim.Limits.Subs)
 	}
 
+	if !ctx.CurrentCmd().Flags().Changed("wildcard-exports") {
+		p.exportsWc = p.claim.Limits.WildcardExports
+	}
+
+	if !ctx.CurrentCmd().Flags().Changed("disallow-bearer") {
+		p.disallowBearer = p.claim.Limits.DisallowBearer
+	}
+
 	if !ctx.CurrentCmd().Flags().Changed("description") {
 		p.description = p.claim.Description
 	}
