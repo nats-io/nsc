@@ -715,7 +715,7 @@ func (p *EditAccountParams) Validate(ctx ActionCtx) error {
 			return managedResignError(p.AccountContextParams.Name)
 		}
 		// a refresh signs with the current issuer, never another key
-		kp, err := issuerKeyForResign(ctx, fmt.Sprintf("account %q", p.AccountContextParams.Name), p.claim.Issuer)
+		kp, err := issuerKeyForResign(ctx, "re-sign", fmt.Sprintf("account %q", p.AccountContextParams.Name), p.claim.Issuer, resignHint)
 		if err != nil {
 			return err
 		}

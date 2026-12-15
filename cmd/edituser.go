@@ -217,7 +217,7 @@ func (p *EditUserParams) Validate(ctx ActionCtx) error {
 	}
 	if p.resign && !p.resignWithKey {
 		// a refresh signs with the current issuer, never another key
-		kp, err := issuerKeyForResign(ctx, fmt.Sprintf("user %q", p.name), p.claim.Issuer)
+		kp, err := issuerKeyForResign(ctx, "re-sign", fmt.Sprintf("user %q", p.name), p.claim.Issuer, resignHint)
 		if err != nil {
 			return err
 		}
@@ -289,11 +289,7 @@ func (p *EditUserParams) Run(ctx ActionCtx) (store.Status, error) {
 		return nil, err
 	}
 	// signer doesn't match - so we set IssuerAccount to the account
-	if pk != ac.Subject {
-		p.claim.IssuerAccount = ac.Subject
-	} else {
-		p.claim.IssuerAccount = ""
-	}
+	setUserIssuerAccount(p.claim, ac, pk)
 
 	warning, err := userScopeDowngradeWarning(ac, p.oldIssuer, p.signerKP, p.claim)
 	if err != nil {

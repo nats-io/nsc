@@ -334,6 +334,7 @@ func (p *ValidateCmdParams) validate(ctx ActionCtx) error {
 		if err != nil {
 			return err
 		}
+		userIDs := make(map[string]bool, len(users))
 		for _, u := range users {
 			raw, err := s.ReadRawUserClaim(v, u)
 			if err != nil {
@@ -343,6 +344,7 @@ func (p *ValidateCmdParams) validate(ctx ActionCtx) error {
 			if err != nil {
 				return err
 			}
+			userIDs[store.CanonicalKeyID(uc.Subject)] = true
 			if uvr := p.validateJWT(uc); uvr != nil {
 				for _, vi := range uvr.Issues {
 					if p.accountValidations[v] == nil {
@@ -364,6 +366,13 @@ func (p *ValidateCmdParams) validate(ctx ActionCtx) error {
 				p.addAccountError(v, "user %q is not issued by account or account signing keys", u)
 			}
 		}
+		// an auth callout user with no user here may be managed outside nsc,
+		// or be stale (the user was reissued or deleted)
+		for _, k := range ac.Authorization.AuthUsers {
+			if !userIDs[store.CanonicalKeyID(k)] {
+				p.addAccountWarning(v, "auth callout user %q is not a user of the account in this store: if the user was reissued or deleted, update the account with `nsc edit authcallout -a %s --auth-user <new key> --rm-auth-user %s`", k, v, k)
+			}
+		}
 	}
 
 	return nil
@@ -375,6 +384,14 @@ func (p *ValidateCmdParams) addAccountError(account, format string, args ...any)
 		p.accountValidations[account] = &jwt.ValidationResults{}
 	}
 	p.accountValidations[account].AddError(format, args...)
+}
+
+// addAccountWarning records a non-blocking issue for account.
+func (p *ValidateCmdParams) addAccountWarning(account, format string, args ...any) {
+	if p.accountValidations[account] == nil {
+		p.accountValidations[account] = &jwt.ValidationResults{}
+	}
+	p.accountValidations[account].AddWarning(format, args...)
 }
 
 func (p *ValidateCmdParams) getSelectedAccounts() ([]string, error) {
