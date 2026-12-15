@@ -15,6 +15,7 @@ package cmd
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -464,9 +465,14 @@ func Test_EditScopedSkCopyStoreFailureRemovesSeed(t *testing.T) {
 	require.NoError(t, os.Chmod(fp, 0400))
 	defer os.Chmod(fp, 0600)
 
+	// the os words the error differently ("permission denied", "Access is denied")
+	_, werr := os.OpenFile(fp, os.O_WRONLY, 0)
+	var perr *fs.PathError
+	require.ErrorAs(t, werr, &perr)
+
 	out, err := ExecuteCmd(createEditSkopedSkCmd(), "--account", "A", "--sk", old, "--copy")
 	require.Error(t, err)
-	require.Contains(t, out.Out+out.Err, "permission denied")
+	require.Contains(t, out.Out+out.Err, perr.Err.Error())
 	require.NotContains(t, out.Out+out.Err, "added signing key")
 	keysAfter, err := ts.KeyStore.AllKeys()
 	require.NoError(t, err)
