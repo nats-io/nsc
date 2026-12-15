@@ -140,16 +140,6 @@ func run(ctx ActionCtx, action interface{}) error {
 	}
 
 	rs, err := e.Run(ctx)
-	// warnings noted while resolving the signer go with the result
-	if sw, ok := action.(interface{ signerWarnings() []string }); ok {
-		for _, w := range sw.signerWarnings() {
-			if rs != nil && store.IsReport(rs) {
-				store.ToReport(rs).AddWarning("%s", w)
-			} else {
-				_, _ = fmt.Fprintf(ctx.CurrentCmd().ErrOrStderr(), "[WARN] %s\n", w)
-			}
-		}
-	}
 	if rs != nil {
 		// if we have an error or the reports has an error, send to stderr
 		// so they can see it

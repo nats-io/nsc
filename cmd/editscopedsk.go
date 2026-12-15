@@ -35,12 +35,12 @@ nsc edit signing-key --account <n> --sk <sk> --allow-pub <subject>,...
 nsc edit signing-key --account <n> --sk <sk> --allow-sub <subject>,...
 
 # Add a new scoped signing key with a copy of the scope of signing key (sk).
-# The role is kept unless --role is given, so both keys share it; where several
-# keys share a role, --sk <role> and -K <role> pick a post-quantum key first,
-# then the lowest key ID. The description is copied. The
-# new key's algorithm defaults to the account's (--alg to change it). Permission
-# and limit flags are refused with --copy; edit the new key afterwards:
-nsc edit signing-key --account <n> --sk <sk> --copy [--alg <alg>] [--role <role>]
+# The copy needs a role of its own (--role), one no other key uses, so a role
+# keeps naming a single key. The description is copied. The new key's algorithm
+# defaults to the account's (--alg to change it). Permission and limit flags are
+# refused with --copy; edit the new key afterwards. Where several keys share a
+# role, --sk <role> and -K <role> are refused: pass the key's public key or ID:
+nsc edit signing-key --account <n> --sk <sk> --copy --role <role> [--alg <alg>]
 `,
 		Args:         cobra.MaximumNArgs(1),
 		SilenceUsage: true,
@@ -52,7 +52,7 @@ nsc edit signing-key --account <n> --sk <sk> --copy [--alg <alg>] [--role <role>
 	cmd.Flags().StringVarP(&params.description, "description", "", "", "user description associated with the role")
 	params.sk.BindFlagsForOne("sk", "", nkeys.PrefixByteAccount, cmd)
 	cmd.Flags().StringVar(&params.algStr, "alg", "", signingAlgUsage)
-	cmd.Flags().BoolVar(&params.copy, "copy", false, "add a new scoped signing key with a copy of the scope of --sk, keeping its role unless --role is given (-K <role> then resolves to a post-quantum key first); the seed is stored")
+	cmd.Flags().BoolVar(&params.copy, "copy", false, "add a new scoped signing key with a copy of the scope of --sk, under a new --role no other key uses; the seed is stored")
 	params.AccountContextParams.BindFlags(cmd)
 	params.UserPermissionLimits.BindFlags(cmd)
 	return cmd
@@ -340,6 +340,18 @@ func (p *EditScopedSkParams) loadCopy(ctx ActionCtx) error {
 	p.skName = us.Key
 	p.copyFrom = us
 
+	// a role names a single key, so the copy can't take a role another key uses
+	if !ctx.AnySet("role") {
+		p.role = us.Role
+		if p.role != "" {
+			ctx.CurrentCmd().SilenceUsage = false
+			return fmt.Errorf("--copy requires --role <role> for the new signing key: a role names a single key, and %q already uses role %q", store.CanonicalKeyID(us.Key), us.Role)
+		}
+	}
+	if keys := keysByRole(p.claim, p.role); p.role != "" && len(keys) > 0 {
+		return fmt.Errorf("role %q is already used by signing key %q; pick a role no other key uses", p.role, store.CanonicalKeyID(keys[0]))
+	}
+
 	alg, err := parseSigningAlg(p.algStr, signingAlgFromKey(p.claim.PrincipalPublicKey()))
 	if err != nil {
 		return err
@@ -395,10 +407,7 @@ func (p *EditScopedSkParams) runCopy(ctx ActionCtx) (store.Status, error) {
 
 	scope := jwt.NewUserScope()
 	scope.Key = pub
-	scope.Role = p.copyFrom.Role
-	if ctx.AnySet("role") {
-		scope.Role = p.role
-	}
+	scope.Role = p.role
 	scope.Description = p.copyFrom.Description
 	// a deep copy: editing either scope later must not change the other
 	scope.Template = p.copyFrom.Template.Clone()

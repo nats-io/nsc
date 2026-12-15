@@ -31,36 +31,9 @@ import (
 type SignerParams struct {
 	kind                          []nkeys.PrefixByte
 	signerKP                      nkeys.KeyPair
-	warnings                      []string
 	prompt                        string
 	allowOperatorRootInStrictMode bool
 	requirePostQuantum            bool
-}
-
-// warnSharedRole notes which key a role shared by several signing keys
-// resolved to, and which keys were passed over.
-func (p *SignerParams) warnSharedRole(claim *jwt.AccountClaims, role string) {
-	keys := keysByRole(claim, role)
-	if len(keys) < 2 || p.signerKP == nil {
-		return
-	}
-	chosen, err := p.signerKP.ID()
-	if err != nil {
-		return
-	}
-	var others []string
-	for _, k := range keys {
-		if id := store.CanonicalKeyID(k); id != chosen {
-			others = append(others, id)
-		}
-	}
-	p.warnings = append(p.warnings, fmt.Sprintf("role %q is held by %d signing keys; signed with %q (post-quantum first, then lowest key ID), not %s",
-		role, len(keys), chosen, strings.Join(others, ", ")))
-}
-
-// signerWarnings returns the warnings noted while resolving the signer.
-func (p *SignerParams) signerWarnings() []string {
-	return p.warnings
 }
 
 func (p *SignerParams) SetAllowOperatorRootInStrictMode(allow bool) {
@@ -266,7 +239,7 @@ func sharedRoleError(role string, keys []string) error {
 	for i, k := range keys {
 		ids[i] = store.CanonicalKeyID(k)
 	}
-	return fmt.Errorf("role %q is held by %d signing keys (%s); name the key with --sk <key>", role, len(keys), strings.Join(ids, ", "))
+	return fmt.Errorf("role %q is held by %d signing keys (%s); pass the public key or ID of the one to use", role, len(keys), strings.Join(ids, ", "))
 }
 
 // keyForRoleEdit returns the scoped signing key with role, for an edit. The seed
@@ -284,8 +257,8 @@ func keyForRoleEdit(keyStore store.KeyStore, claim *jwt.AccountClaims, role stri
 	return kp, nil
 }
 
-// keysByRole lists the scoped signing keys of claim with role, post-quantum
-// keys first, then by canonical key ID.
+// keysByRole lists the scoped signing keys of claim with role, by canonical
+// key ID.
 func keysByRole(claim *jwt.AccountClaims, role string) []string {
 	var keys []string
 	for key, v := range claim.SigningKeys {
@@ -294,15 +267,7 @@ func keysByRole(claim *jwt.AccountClaims, role string) []string {
 		}
 	}
 	slices.SortFunc(keys, func(a, b string) int {
-		ida, idb := store.CanonicalKeyID(a), store.CanonicalKeyID(b)
-		pqa, pqb := nkeys.Algorithm(ida).IsPostQuantum(), nkeys.Algorithm(idb).IsPostQuantum()
-		if pqa != pqb {
-			if pqa {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(ida, idb)
+		return strings.Compare(store.CanonicalKeyID(a), store.CanonicalKeyID(b))
 	})
 	return keys
 }
@@ -317,9 +282,12 @@ func (p *SignerParams) ResolveWithPriority(ctx ActionCtx, preferKey string) erro
 		// try to find key by role. on error try other methods
 		if acc := ctx.StoreCtx().Account.Name; acc != "" {
 			if claim, err := ctx.StoreCtx().Store.ReadAccountClaim(acc); err == nil {
+				// a role held by several keys doesn't name one: ask for the key
+				if keys := keysByRole(claim, KeyPathFlag); len(keys) > 1 {
+					return sharedRoleError(KeyPathFlag, keys)
+				}
 				p.signerKP = keyByRoleName(ctx.StoreCtx().KeyStore, claim, KeyPathFlag)
 				if p.signerKP != nil {
-					p.warnSharedRole(claim, KeyPathFlag)
 					return nil
 				}
 			}
