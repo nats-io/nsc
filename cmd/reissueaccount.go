@@ -148,7 +148,7 @@ func (p *ReIssueAccountParams) Validate(ctx ActionCtx) error {
 	managed := s.IsManaged()
 
 	if !nkeys.Algorithm(p.op.Subject).IsPostQuantum() {
-		return fmt.Errorf("account principal rotation requires a post-quantum operator; run `nsc reissue operator --alg mldsa44` first")
+		return fmt.Errorf("account principal rotation requires a post-quantum operator; run `nsc reissue operator --alg mldsa44 --convert-to-signing-key` first")
 	}
 
 	switch {
@@ -385,8 +385,8 @@ func (p *ReIssueAccountParams) Run(ctx ActionCtx) (store.Status, error) {
 				oldPrincipalID, nextAC.Name, oldPrincipalID)
 		}
 	} else if len(stranded) > 0 {
-		r.AddWarning("%d user(s) (%s) in account %q were signed by outgoing principal key %q and will fail authentication until re-issued (or re-run with --keep-previous-signing-key)",
-			len(stranded), strings.Join(stranded, ", "), nextAC.Name, oldPrincipalID)
+		r.AddWarning("%d user(s) (%s) in account %q were signed by outgoing principal key %q and will fail authentication until re-issued; to accept them again add the outgoing principal key back as a signing key with `nsc edit account -n %s --sk %s` (or re-run with --keep-previous-signing-key)",
+			len(stranded), strings.Join(stranded, ", "), nextAC.Name, oldPrincipalID, nextAC.Name, oldPrincipalPub)
 	}
 	if p.op.SystemAccount == nextAC.Subject {
 		r.AddWarning("system account %q principal key rotated; update `resolver_preload` in nats-server.conf with the new SYS JWT", nextAC.Name)
