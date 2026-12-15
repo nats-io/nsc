@@ -220,17 +220,55 @@ func (p *SignerParams) ResolveForAccount(ctx ActionCtx, ac *jwt.AccountClaims, p
 	return p.ResolveWithPriority(ctx, preferKey)
 }
 
+// keyByRoleName returns the first scoped signing key with role whose seed is in
+// the keystore. Callers refuse a role held by several keys before using it.
 func keyByRoleName(keyStore store.KeyStore, claim *jwt.AccountClaims, role string) nkeys.KeyPair {
-	for key, v := range claim.SigningKeys {
-		if v, ok := v.(*jwt.UserScope); ok {
-			if v.Role == role {
-				if kp, _ := keyStore.GetKeyPair(key); kp != nil {
-					return kp
-				}
-			}
+	for _, key := range keysByRole(claim, role) {
+		if kp, _ := keyStore.GetKeyPair(key); kp != nil {
+			return kp
 		}
 	}
 	return nil
+}
+
+// sharedRoleError refuses a role that more than one signing key holds where one
+// key must be named.
+func sharedRoleError(role string, keys []string) error {
+	ids := make([]string, len(keys))
+	for i, k := range keys {
+		ids[i] = store.CanonicalKeyID(k)
+	}
+	return fmt.Errorf("role %q is held by %d signing keys (%s); pass the public key or ID of the one to use", role, len(keys), strings.Join(ids, ", "))
+}
+
+// keyForRoleEdit returns the scoped signing key with role, for an edit. The seed
+// must be in the keystore. A role held by several keys is refused: an edit must
+// not pick one of them.
+func keyForRoleEdit(keyStore store.KeyStore, claim *jwt.AccountClaims, role string) (nkeys.KeyPair, error) {
+	keys := keysByRole(claim, role)
+	if len(keys) > 1 {
+		return nil, sharedRoleError(role, keys)
+	}
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	kp, _ := keyStore.GetKeyPair(keys[0])
+	return kp, nil
+}
+
+// keysByRole lists the scoped signing keys of claim with role, by canonical
+// key ID.
+func keysByRole(claim *jwt.AccountClaims, role string) []string {
+	var keys []string
+	for key, v := range claim.SigningKeys {
+		if v, ok := v.(*jwt.UserScope); ok && v.Role == role {
+			keys = append(keys, key)
+		}
+	}
+	slices.SortFunc(keys, func(a, b string) int {
+		return strings.Compare(store.CanonicalKeyID(a), store.CanonicalKeyID(b))
+	})
+	return keys
 }
 
 func (p *SignerParams) ResolveWithPriority(ctx ActionCtx, preferKey string) error {
@@ -243,6 +281,10 @@ func (p *SignerParams) ResolveWithPriority(ctx ActionCtx, preferKey string) erro
 		// try to find key by role. on error try other methods
 		if acc := ctx.StoreCtx().Account.Name; acc != "" {
 			if claim, err := ctx.StoreCtx().Store.ReadAccountClaim(acc); err == nil {
+				// a role held by several keys doesn't name one: ask for the key
+				if keys := keysByRole(claim, KeyPathFlag); len(keys) > 1 {
+					return sharedRoleError(KeyPathFlag, keys)
+				}
 				p.signerKP = keyByRoleName(ctx.StoreCtx().KeyStore, claim, KeyPathFlag)
 				if p.signerKP != nil {
 					return nil
