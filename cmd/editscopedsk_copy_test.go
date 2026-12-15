@@ -63,7 +63,7 @@ func copySk(t *testing.T, ts *TestStore, account string, args ...string) string 
 	t.Helper()
 	before, err := ts.Store.ReadAccountClaim(account)
 	require.NoError(t, err)
-	_, err = ExecuteCmd(createEditSkopedSkCmd(), append([]string{"--account", account, "--copy"}, args...)...)
+	_, err = ExecuteCmd(createEditSkopedSkCmd(), append([]string{"--account", account}, args...)...)
 	require.NoError(t, err)
 	after, err := ts.Store.ReadAccountClaim(account)
 	require.NoError(t, err)
@@ -80,7 +80,7 @@ func copySk(t *testing.T, ts *TestStore, account string, args ...string) string 
 func Test_EditScopedSkCopyHelp(t *testing.T) {
 	out, err := ExecuteCmd(createEditSkopedSkCmd(), "--help")
 	require.NoError(t, err)
-	for _, s := range []string{"--copy", "--alg", "--role", "nsc edit signing-key --account <n> --sk <sk> --copy"} {
+	for _, s := range []string{"--copy", "--alg", "--role", "nsc edit signing-key --account <n> --copy <key|role>"} {
 		require.Contains(t, out.Out, s)
 	}
 }
@@ -98,7 +98,7 @@ func Test_EditScopedSkCopy(t *testing.T) {
 	require.NotEmpty(t, src.Template.Pub.Allow)
 	require.NotNil(t, src.Template.Resp)
 
-	out, err := ExecuteCmd(createEditSkopedSkCmd(), "--account", "A", "--sk", old, "--copy", "--role", "r1-copy")
+	out, err := ExecuteCmd(createEditSkopedSkCmd(), "--account", "A", "--copy", old, "--role", "r1-copy")
 	require.NoError(t, err)
 	ac, err := ts.Store.ReadAccountClaim("A")
 	require.NoError(t, err)
@@ -152,17 +152,17 @@ func Test_EditScopedSkCopyRole(t *testing.T) {
 	ts.AddAccount(t, "A")
 	old := addScopedSk(t, ts, "A", "--role", "r1", "--allow-sub", "x")
 
-	nk := copySk(t, ts, "A", "--sk", old, "--role", "r2")
+	nk := copySk(t, ts, "A", "--copy", old, "--role", "r2")
 	require.Equal(t, "r2", readScope(t, ts, "A", nk).Role)
 	require.Equal(t, "r1", readScope(t, ts, "A", old).Role)
 	require.Equal(t, readScope(t, ts, "A", old).Template, readScope(t, ts, "A", nk).Template)
 
 	// an empty --role clears it on the copy
-	nk2 := copySk(t, ts, "A", "--sk", old, "--role", "")
+	nk2 := copySk(t, ts, "A", "--copy", old, "--role", "")
 	require.Equal(t, "", readScope(t, ts, "A", nk2).Role)
 
 	// the source can be named by role
-	nk3 := copySk(t, ts, "A", "--sk", "r2", "--role", "r3")
+	nk3 := copySk(t, ts, "A", "--copy", "r2", "--role", "r3")
 	require.Equal(t, "r3", readScope(t, ts, "A", nk3).Role)
 	require.Equal(t, readScope(t, ts, "A", nk).Template, readScope(t, ts, "A", nk3).Template)
 }
@@ -181,7 +181,7 @@ func Test_EditScopedSkCopyPQAccount(t *testing.T) {
 	require.NotEqual(t, old, oldID)
 
 	// by canonical id, algorithm follows the account
-	out, err := ExecuteCmd(createEditSkopedSkCmd(), "--account", "A", "--sk", oldID, "--copy", "--role", "r-pq")
+	out, err := ExecuteCmd(createEditSkopedSkCmd(), "--account", "A", "--copy", oldID, "--role", "r-pq")
 	require.NoError(t, err)
 	ac, err := ts.Store.ReadAccountClaim("A")
 	require.NoError(t, err)
@@ -203,7 +203,7 @@ func Test_EditScopedSkCopyPQAccount(t *testing.T) {
 	require.NotNil(t, kp)
 
 	// ed25519 on a pq account is allowed
-	ed := copySk(t, ts, "A", "--sk", old, "--alg", "ed25519", "--role", "r-ed")
+	ed := copySk(t, ts, "A", "--copy", old, "--alg", "ed25519", "--role", "r-ed")
 	require.Equal(t, nkeys.AlgEd25519, nkeys.Algorithm(ed))
 	require.Equal(t, readScope(t, ts, "A", old).Template, readScope(t, ts, "A", ed).Template)
 	kp, err = ts.KeyStore.GetKeyPair(ed)
@@ -222,7 +222,7 @@ func Test_EditScopedSkCopyPQNeedsPQIssuer(t *testing.T) {
 	keys, err := ts.KeyStore.AllKeys()
 	require.NoError(t, err)
 
-	_, err = ExecuteCmd(createEditSkopedSkCmd(), "--account", "A", "--sk", old, "--copy", "--alg", "mldsa44")
+	_, err = ExecuteCmd(createEditSkopedSkCmd(), "--account", "A", "--copy", old, "--alg", "mldsa44")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "re-signed by a post-quantum key")
 	require.Contains(t, err.Error(), "nsc edit operator --sk generate")
@@ -260,21 +260,23 @@ func Test_EditScopedSkCopyRefused(t *testing.T) {
 		args []string
 		msg  string
 	}{
-		{"unscoped", []string{"--sk", unscoped}, "is not scoped"},
-		{"unknown key", []string{"--sk", other}, "is not a signing key"},
-		{"unknown name", []string{"--sk", "nope"}, "is not a signing key"},
-		{"principal", []string{"--sk", ac.Subject}, "is not a signing key"},
-		{"no sk", nil, "requires one scoped signing key"},
-		{"generate", []string{"--sk", "generate"}, "requires an existing scoped signing key"},
-		{"perm flag", []string{"--sk", old, "--allow-pub", "x"}, "--allow-pub"},
-		{"limit flag", []string{"--sk", old, "--subs", "3"}, "--subs"},
-		{"conn type", []string{"--sk", old, "--conn-type", "MQTT"}, "--conn-type"},
-		{"bearer", []string{"--sk", old, "--bearer"}, "--bearer"},
-		{"description", []string{"--sk", old, "--description", "x"}, "--description"},
+		{"unscoped", []string{"--copy", unscoped}, "is not scoped"},
+		{"unknown key", []string{"--copy", other}, "is not a signing key"},
+		{"unknown name", []string{"--copy", "nope"}, "is not a signing key"},
+		{"principal", []string{"--copy", ac.Subject}, "is not a signing key"},
+		{"empty", []string{"--copy", ""}, "requires the scoped signing key to copy"},
+		{"generate", []string{"--copy", "generate"}, "requires an existing scoped signing key"},
+		{"perm flag", []string{"--copy", old, "--allow-pub", "x"}, "--allow-pub"},
+		{"limit flag", []string{"--copy", old, "--subs", "3"}, "--subs"},
+		{"conn type", []string{"--copy", old, "--conn-type", "MQTT"}, "--conn-type"},
+		{"bearer", []string{"--copy", old, "--bearer"}, "--bearer"},
+		{"description", []string{"--copy", old, "--description", "x"}, "--description"},
+		{"with --sk", []string{"--copy", old, "--sk", old, "--role", "x"}, "can't be combined with it"},
+		{"with argument", []string{old, "--copy", old, "--role", "x"}, "can't be combined with it"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			_, err := ExecuteCmd(createEditSkopedSkCmd(), append([]string{"--account", "A", "--copy"}, c.args...)...)
+			_, err := ExecuteCmd(createEditSkopedSkCmd(), append([]string{"--account", "A"}, c.args...)...)
 			require.Error(t, err)
 			require.Contains(t, err.Error(), c.msg)
 			after, err := ts.Store.ReadRawAccountClaim("A")
@@ -294,12 +296,12 @@ func Test_EditScopedSkCopyNeedsNewRole(t *testing.T) {
 	require.NoError(t, err)
 
 	// the copy can't inherit a role another key uses
-	_, err = ExecuteCmd(createEditSkopedSkCmd(), "--account", "A", "--sk", old, "--copy")
+	_, err = ExecuteCmd(createEditSkopedSkCmd(), "--account", "A", "--copy", old)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "--copy requires --role <role>")
 
 	// nor take one another key uses
-	_, err = ExecuteCmd(createEditSkopedSkCmd(), "--account", "A", "--sk", old, "--copy", "--role", "taken")
+	_, err = ExecuteCmd(createEditSkopedSkCmd(), "--account", "A", "--copy", old, "--role", "taken")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), `role "taken" is already used by signing key "`+store.CanonicalKeyID(other)+`"`)
 
@@ -309,7 +311,7 @@ func Test_EditScopedSkCopyNeedsNewRole(t *testing.T) {
 
 	// a source without a role can be copied without one
 	norole := addScopedSk(t, ts, "A", "--allow-pub", "n.>")
-	nk := copySk(t, ts, "A", "--sk", norole)
+	nk := copySk(t, ts, "A", "--copy", norole)
 	require.Equal(t, "", readScope(t, ts, "A", nk).Role)
 }
 
@@ -415,7 +417,7 @@ func Test_EditScopedSkCopySourceByRole(t *testing.T) {
 
 	// the source's seed isn't needed
 	require.NoError(t, ts.KeyStore.Remove(old))
-	nk := copySk(t, ts, "A", "--sk", "r", "--role", "r2")
+	nk := copySk(t, ts, "A", "--copy", "r", "--role", "r2")
 	require.Equal(t, readScope(t, ts, "A", old).Template, readScope(t, ts, "A", nk).Template)
 
 	// a role shared through a plain edit is ambiguous as a source
@@ -423,39 +425,12 @@ func Test_EditScopedSkCopySourceByRole(t *testing.T) {
 	require.NoError(t, err)
 	before, err := ts.Store.ReadRawAccountClaim("A")
 	require.NoError(t, err)
-	_, err = ExecuteCmd(createEditSkopedSkCmd(), "--account", "A", "--sk", "r", "--copy")
+	_, err = ExecuteCmd(createEditSkopedSkCmd(), "--account", "A", "--copy", "r")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), `role "r" is held by 2 signing keys`)
 	after, err := ts.Store.ReadRawAccountClaim("A")
 	require.NoError(t, err)
 	require.Equal(t, before, after)
-}
-
-func Test_EditScopedSkCopyPositional(t *testing.T) {
-	ts := NewTestStore(t, "O")
-	defer ts.Done(t)
-	ts.AddAccount(t, "A")
-	old := addScopedSk(t, ts, "A", "--role", "r", "--allow-pub", "p.>")
-
-	before, err := ts.Store.ReadAccountClaim("A")
-	require.NoError(t, err)
-	_, err = ExecuteCmd(createEditSkopedSkCmd(), "--account", "A", old, "--copy", "--role", "r2")
-	require.NoError(t, err)
-	after, err := ts.Store.ReadAccountClaim("A")
-	require.NoError(t, err)
-	require.Len(t, after.SigningKeys, len(before.SigningKeys)+1)
-	var nk string
-	for _, k := range after.SigningKeys.Keys() {
-		if k != old {
-			nk = k
-		}
-	}
-	require.Equal(t, "r2", readScope(t, ts, "A", nk).Role)
-
-	// positional and --sk together is refused
-	_, err = ExecuteCmd(createEditSkopedSkCmd(), "--account", "A", old, "--sk", old, "--copy")
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "requires one scoped signing key")
 }
 
 func Test_EditScopedSkCopyStoreFailureRemovesSeed(t *testing.T) {
@@ -480,7 +455,7 @@ func Test_EditScopedSkCopyStoreFailureRemovesSeed(t *testing.T) {
 	var perr *fs.PathError
 	require.ErrorAs(t, werr, &perr)
 
-	out, err := ExecuteCmd(createEditSkopedSkCmd(), "--account", "A", "--sk", old, "--copy")
+	out, err := ExecuteCmd(createEditSkopedSkCmd(), "--account", "A", "--copy", old)
 	require.Error(t, err)
 	require.Contains(t, out.Out+out.Err, perr.Err.Error())
 	require.NotContains(t, out.Out+out.Err, "added signing key")
@@ -500,7 +475,7 @@ func Test_EditScopedSkCopyPQManagedHint(t *testing.T) {
 	keys, err := ts.KeyStore.AllKeys()
 	require.NoError(t, err)
 
-	_, err = ExecuteCmd(createEditSkopedSkCmd(), "--account", "A", "--sk", old, "--copy", "--alg", "mldsa44")
+	_, err = ExecuteCmd(createEditSkopedSkCmd(), "--account", "A", "--copy", old, "--alg", "mldsa44")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "re-signed by a post-quantum key")
 	require.Contains(t, err.Error(), "managed store")

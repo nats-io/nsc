@@ -34,13 +34,14 @@ nsc edit signing-key --account <n> --sk <sk> --allow-pubsub <subject>,...
 nsc edit signing-key --account <n> --sk <sk> --allow-pub <subject>,...
 nsc edit signing-key --account <n> --sk <sk> --allow-sub <subject>,...
 
-# Add a new scoped signing key with a copy of the scope of signing key (sk).
+# Add a new scoped signing key with a copy of the scope of a signing key, named
+# by its public key, ID or role.
 # The copy needs a role of its own (--role), one no other key uses, so a role
 # keeps naming a single key. The description is copied. The new key's algorithm
 # defaults to the account's (--alg to change it). Permission and limit flags are
 # refused with --copy; edit the new key afterwards. Where several keys share a
 # role, --sk <role> and -K <role> are refused: pass the key's public key or ID:
-nsc edit signing-key --account <n> --sk <sk> --copy --role <role> [--alg <alg>]
+nsc edit signing-key --account <n> --copy <key|role> --role <role> [--alg <alg>]
 `,
 		Args:         cobra.MaximumNArgs(1),
 		SilenceUsage: true,
@@ -52,7 +53,7 @@ nsc edit signing-key --account <n> --sk <sk> --copy --role <role> [--alg <alg>]
 	cmd.Flags().StringVarP(&params.description, "description", "", "", "user description associated with the role")
 	params.sk.BindFlagsForOne("sk", "", nkeys.PrefixByteAccount, cmd)
 	cmd.Flags().StringVar(&params.algStr, "alg", "", signingAlgUsage)
-	cmd.Flags().BoolVar(&params.copy, "copy", false, "add a new scoped signing key with a copy of the scope of --sk, under a new --role no other key uses; the seed is stored")
+	cmd.Flags().StringVar(&params.copySrc, "copy", "", "add a new scoped signing key with a copy of the scope of this signing key (public key, ID or role), under a new --role no other key uses; the seed is stored")
 	params.AccountContextParams.BindFlags(cmd)
 	params.UserPermissionLimits.BindFlags(cmd)
 	return cmd
@@ -70,6 +71,7 @@ type EditScopedSkParams struct {
 	description string
 	claim       *jwt.AccountClaims
 	copy        bool
+	copySrc     string
 	copyFrom    *jwt.UserScope
 	copyAlg     nkeys.Alg
 	UserPermissionLimits
@@ -79,6 +81,7 @@ type EditScopedSkParams struct {
 
 func (p *EditScopedSkParams) SetDefaults(ctx ActionCtx) error {
 	p.skName = NameFlagOrArgument(p.skName, ctx)
+	p.copy = ctx.AnySet("copy")
 	if err := p.AccountContextParams.SetDefaults(ctx); err != nil {
 		return err
 	}
@@ -298,17 +301,16 @@ func (p *EditScopedSkParams) loadCopy(ctx ActionCtx) error {
 	if set := copyRefusedFlags(ctx); len(set) > 0 {
 		return fmt.Errorf("--copy copies the scope as is and can't be combined with %s; edit the new signing key afterwards", strings.Join(set, ", "))
 	}
-	// the source is --sk or the positional argument
-	var srcs []string
-	if p.skName != "" {
-		srcs = append(srcs, p.skName)
-	}
-	srcs = append(srcs, p.sk.paths...)
-	if len(srcs) != 1 || srcs[0] == "" {
+	// --copy names the source; --sk and the argument name a key to edit
+	if p.skName != "" || len(p.sk.paths) > 0 {
 		ctx.CurrentCmd().SilenceUsage = false
-		return fmt.Errorf("--copy requires one scoped signing key to copy (--sk or argument)")
+		return fmt.Errorf("--copy takes the signing key to copy (--copy <key|role>); --sk and an argument can't be combined with it")
 	}
-	src := srcs[0]
+	src := p.copySrc
+	if src == "" {
+		ctx.CurrentCmd().SilenceUsage = false
+		return fmt.Errorf("--copy requires the scoped signing key to copy (--copy <key|role>)")
+	}
 	if src == "generate" {
 		return fmt.Errorf("--copy requires an existing scoped signing key, not %q", src)
 	}

@@ -221,8 +221,7 @@ func (p *SignerParams) ResolveForAccount(ctx ActionCtx, ac *jwt.AccountClaims, p
 }
 
 // keyByRoleName returns the first scoped signing key with role whose seed is in
-// the keystore. Several keys can share a role (edit signing-key --copy), so the
-// order is fixed: post-quantum keys first, then by canonical key ID.
+// the keystore. Callers refuse a role held by several keys before using it.
 func keyByRoleName(keyStore store.KeyStore, claim *jwt.AccountClaims, role string) nkeys.KeyPair {
 	for _, key := range keysByRole(claim, role) {
 		if kp, _ := keyStore.GetKeyPair(key); kp != nil {
