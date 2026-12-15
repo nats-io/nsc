@@ -152,7 +152,7 @@ func (p *reIssueOperator) Validate(ctx ActionCtx) error {
 		}
 	}
 	if s.IsManaged() {
-		return fmt.Errorf("resign is only supported in non managed stores")
+		return fmt.Errorf("reissue is only supported in non managed stores")
 	}
 	if p.force && p.outputFile != "" {
 		return errors.New("--output-file requires outgoing operator key proof and cannot be combined with --force")
@@ -166,7 +166,7 @@ func (p *reIssueOperator) Validate(ctx ActionCtx) error {
 	}
 	retainOld := p.turnIntoSigningKey || p.outputFile != ""
 	if op.StrictSigningKeyUsage && !retainOld && len(op.SigningKeys) == 0 {
-		return fmt.Errorf("resign of strict operator is only supported with signing keys present")
+		return fmt.Errorf("reissue of strict operator is only supported with signing keys present")
 	}
 	if p.algStr != "" {
 		if _, err := parseSigningAlg(p.algStr, signingAlgFromKey(op.Subject)); err != nil {

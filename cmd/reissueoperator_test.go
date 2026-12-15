@@ -125,3 +125,32 @@ func Test_ReIssueStrict(t *testing.T) {
 	_, err = ExecuteCmd(createReIssueOperatorCmd(), []string{"--convert-to-signing-key"}...)
 	require.NoError(t, err)
 }
+
+func Test_ReIssueManagedStoreError(t *testing.T) {
+	as, m := RunTestAccountServer(t)
+	defer as.Close()
+
+	ts := NewTestStoreWithOperatorJWT(t, string(m["operator"]))
+	defer ts.Done(t)
+
+	_, err := ExecuteCmd(createReIssueOperatorCmd())
+	require.Error(t, err)
+	require.Equal(t, "reissue is only supported in non managed stores", err.Error())
+}
+
+func Test_ReIssueStrictWithoutSigningKeysError(t *testing.T) {
+	ts := NewTestStore(t, "O")
+	defer ts.Done(t)
+
+	// strict operator with no signing keys
+	oc, err := ts.Store.ReadOperatorClaim()
+	require.NoError(t, err)
+	oc.StrictSigningKeyUsage = true
+	token, err := oc.Encode(ts.OperatorKey)
+	require.NoError(t, err)
+	require.NoError(t, ts.Store.StoreRaw([]byte(token)))
+
+	_, err = ExecuteCmd(createReIssueOperatorCmd(), "--convert-to-signing-key=false")
+	require.Error(t, err)
+	require.Equal(t, "reissue of strict operator is only supported with signing keys present", err.Error())
+}

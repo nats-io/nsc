@@ -295,6 +295,7 @@ func Test_PQ2AccountRotationImmutableSubAndImportRotation(t *testing.T) {
 	_, err = ExecuteCmd(createReIssueAccountCmd(), "--name", "A", "--alg", "mldsa44")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "post-quantum operator")
+	require.Contains(t, err.Error(), "`nsc reissue operator --alg mldsa44 --convert-to-signing-key`")
 
 	// Upgrade operator to ML-DSA-44 and re-sign A (and SYS) under PQ operator.
 	_, err = ExecuteCmd(createReIssueOperatorCmd(), "--alg", "mldsa44")
@@ -1174,6 +1175,7 @@ func Test_PQ2ReissueOperatorAndAccountEdgeCases(t *testing.T) {
 	rotAccOut, err := ExecuteCmd(createReIssueAccountCmd(), "--name", "A", "--old-key", aOldSeed, "--new-key", string(aNewSeed), "--keep-previous-signing-key=false")
 	require.NoError(t, err)
 	require.Contains(t, rotAccOut.Out+rotAccOut.Err, "will fail authentication until re-issued")
+	require.Contains(t, rotAccOut.Out+rotAccOut.Err, "`nsc edit account -n A --sk "+acA.PrincipalPublicKey()+"`")
 
 	// Passing the same key as --new-key fails.
 	_, err = ExecuteCmd(createReIssueAccountCmd(), "--name", "A", "--new-key", string(aNewSeed))
