@@ -14,7 +14,6 @@
 package cmd
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -34,7 +33,6 @@ import (
 	cli "github.com/nats-io/cliprompts/v2"
 	"github.com/nats-io/jwt/v2"
 	jwt1 "github.com/nats-io/jwt/v2/v1compat"
-	"github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
@@ -77,8 +75,8 @@ type TestStore struct {
 	OperatorKey     nkeys.KeyPair
 	OperatorKeyPath string
 
-	Server  *server.Server
-	ports   *server.Ports
+	server  *testServer
+	ports   *testPorts
 	Clients []*nats.Conn
 }
 
@@ -273,10 +271,7 @@ func (ts *TestStore) Done(t *testing.T) {
 	for _, nc := range ts.Clients {
 		nc.Close()
 	}
-	if ts.Server != nil {
-		ts.Server.Shutdown()
-		ts.ports = nil
-	}
+	ts.StopServer()
 	cli.ResetPromptLib()
 	if t.Failed() {
 		t.Log("test artifacts:", ts.Dir)
@@ -541,65 +536,33 @@ func (ts *TestStore) GetUserSeedKey(t *testing.T, account string, name string) s
 	return pk
 }
 
-// Runs a server from a config file, if `Port` is not set it runs at a random port
-func (ts *TestStore) RunServerWithConfig(t *testing.T, config string) *server.Ports {
-	var opts server.Options
-	require.NoError(t, opts.ProcessConfigFile(config))
-	return ts.RunServer(t, &opts)
-}
-
-// Runs a NATS server at a random port
-func (ts *TestStore) RunServer(t *testing.T, opts *server.Options) *server.Ports {
-	if opts == nil {
-		opts = &server.Options{
-			Host:           "127.0.0.1",
-			Port:           -1,
-			HTTPPort:       -1,
-			NoLog:          true,
-			NoSigs:         true,
-			MaxControlLine: 2048,
-		}
-	}
-	if opts.Port == 0 {
-		opts.Port = -1
-	}
-	if opts.HTTPPort == 0 {
-		opts.HTTPPort = -1
-	}
-	opts.NoLog = true
-
-	var err error
-	ts.Server, err = server.NewServer(opts)
-	require.NoError(t, err)
-	require.NotNil(t, ts.Server)
-
-	if !opts.NoLog {
-		ts.Server.ConfigureLogger()
-	}
-
-	// Run server in Go routine.
-	go ts.Server.Start()
-
-	ts.ports = ts.Server.PortsInfo(10 * time.Second)
-	require.NotNil(t, ts.ports)
-
+// RunServerWithConfig runs nats-server with a config file on random client
+// and monitoring ports
+func (ts *TestStore) RunServerWithConfig(t *testing.T, config string) *testPorts {
+	ts.StopServer()
+	ts.server, ts.ports = startNatsServer(t, config, filepath.Join(ts.Dir, "nats-server"))
 	return ts.ports
 }
 
-func (ts *TestStore) GetConnz(t *testing.T) *server.Connz {
-	if ts.ports == nil {
-		t.Fatal("not connected")
-	}
-	r, err := http.Get(fmt.Sprintf("%s/connz", ts.ports.Monitoring[0]))
-	require.NoError(t, err)
+// StopServer stops the server RunServerWithConfig started, if any
+func (ts *TestStore) StopServer() {
+	ts.server.stop()
+	ts.server = nil
+	ts.ports = nil
+}
 
-	defer r.Body.Close()
-	body, err := io.ReadAll(r.Body)
-	require.NoError(t, err)
+// testConnz is the part of the server's /connz the tests read
+type testConnz struct {
+	NumConns int `json:"num_connections"`
+	Conns    []struct {
+		Name    string `json:"name"`
+		NumSubs uint32 `json:"subscriptions"`
+	} `json:"connections"`
+}
 
-	var connz server.Connz
-	require.NoError(t, json.Unmarshal(body, &connz))
-
+func (ts *TestStore) GetConnz(t *testing.T) *testConnz {
+	var connz testConnz
+	ts.getJSON(t, "/connz", &connz)
 	return &connz
 }
 

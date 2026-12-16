@@ -19,7 +19,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nsc/v2/cmd/store"
 	"github.com/stretchr/testify/require"
 )
@@ -182,8 +181,7 @@ func Test_MemResolverServerParse(t *testing.T) {
 
 	require.NoError(t, err)
 
-	var opts server.Options
-	require.NoError(t, opts.ProcessConfigFile(serverconf))
+	checkServerConfig(t, serverconf)
 }
 
 func Test_MemResolverContainsSysAccount(t *testing.T) {
