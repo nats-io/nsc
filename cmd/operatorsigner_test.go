@@ -30,9 +30,9 @@ const notSelfSigned = "not by the operator identity key"
 // operator identity key, and the same claims signed by the signing key
 func operatorJWTs(t *testing.T, alg nkeys.Alg) (string, string) {
 	t.Helper()
-	okp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, alg)
+	okp, err := nkeys.CreatePair(nkeys.PrefixByteOperator, alg)
 	require.NoError(t, err)
-	sk, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, alg)
+	sk, err := nkeys.CreatePair(nkeys.PrefixByteOperator, alg)
 	require.NoError(t, err)
 	opk, err := okp.PublicKey()
 	require.NoError(t, err)
@@ -84,7 +84,7 @@ func Test_ValidateWarnsOperatorNotSelfSigned(t *testing.T) {
 func Test_PullWarnsOperatorNotSelfSigned(t *testing.T) {
 	for _, alg := range operatorAlgs {
 		t.Run(alg.String(), func(t *testing.T) {
-			okp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, alg)
+			okp, err := nkeys.CreatePair(nkeys.PrefixByteOperator, alg)
 			require.NoError(t, err)
 			as, m := RunTestAccountServerWithOperatorKP(t, okp, TasOpts{Vers: 2})
 			defer as.Close()
@@ -94,7 +94,7 @@ func Test_PullWarnsOperatorNotSelfSigned(t *testing.T) {
 			// the server returns the operator signed by a signing key it lists
 			oc, err := ts.Store.ReadOperatorClaim()
 			require.NoError(t, err)
-			sk, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, alg)
+			sk, err := nkeys.CreatePair(nkeys.PrefixByteOperator, alg)
 			require.NoError(t, err)
 			spk, err := sk.PublicKey()
 			require.NoError(t, err)

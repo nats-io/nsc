@@ -256,7 +256,7 @@ func (p *InitCmdParams) createStore(cmd *cobra.Command) error {
 	onk.Name = p.Name
 
 	if p.CreateOperator {
-		p.Operator.KP, err = nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, p.alg)
+		p.Operator.KP, err = nkeys.CreatePair(nkeys.PrefixByteOperator, p.alg)
 		if err != nil {
 			return err
 		}
@@ -323,12 +323,12 @@ func createSystemAccount(s *store.Context, opKp nkeys.KeyPair) (*keys, *keys, er
 	var err error
 	alg := opKp.Algorithm()
 	// create system account, signed by this operator
-	if acc.KP, err = nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, alg); err != nil {
+	if acc.KP, err = nkeys.CreatePair(nkeys.PrefixByteAccount, alg); err != nil {
 		return nil, nil, err
 	} else if acc.PubKey, err = acc.KP.PublicKey(); err != nil {
 		return nil, nil, err
 	}
-	if sig.KP, err = nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, alg); err != nil {
+	if sig.KP, err = nkeys.CreatePair(nkeys.PrefixByteAccount, alg); err != nil {
 		return nil, nil, err
 	} else if sig.PubKey, err = sig.KP.PublicKey(); err != nil {
 		return nil, nil, err
@@ -366,7 +366,7 @@ func createSystemAccount(s *store.Context, opKp nkeys.KeyPair) (*keys, *keys, er
 		return nil, nil, err
 	}
 	// create system account user and creds
-	if usr.KP, err = nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, alg); err != nil {
+	if usr.KP, err = nkeys.CreatePair(nkeys.PrefixByteUser, alg); err != nil {
 		return nil, nil, err
 	} else if usr.PubKey, err = usr.KP.PublicKey(); err != nil {
 		return nil, nil, err
@@ -437,7 +437,7 @@ func (p *InitCmdParams) createAccount(ctx ActionCtx) (*store.Report, error) {
 			alg = signingAlgFromKey(oc.Subject)
 		}
 	}
-	p.Account.KP, err = nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, alg)
+	p.Account.KP, err = nkeys.CreatePair(nkeys.PrefixByteAccount, alg)
 	if err != nil {
 		return nil, err
 	}
@@ -465,7 +465,7 @@ func (p *InitCmdParams) createAccount(ctx ActionCtx) (*store.Report, error) {
 
 func (p *InitCmdParams) createUser(ctx ActionCtx) error {
 	var err error
-	p.User.KP, err = nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, p.Account.KP.Algorithm())
+	p.User.KP, err = nkeys.CreatePair(nkeys.PrefixByteUser, p.Account.KP.Algorithm())
 	if err != nil {
 		return err
 	}

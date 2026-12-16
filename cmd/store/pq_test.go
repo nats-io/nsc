@@ -55,7 +55,7 @@ func TestPQ_KeyStoreCanonicalIDFilenames(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			kp, err := nkeys.CreatePairWithAlg(tc.prefix, tc.alg)
+			kp, err := nkeys.CreatePair(tc.prefix, tc.alg)
 			require.NoError(t, err)
 
 			id, err := kp.ID()
@@ -118,13 +118,13 @@ func TestPQ_StoreDecodeChainAndPrincipalKeys(t *testing.T) {
 	for _, alg := range []nkeys.Alg{nkeys.AlgEd25519, nkeys.AlgMLDSA44, nkeys.AlgMLDSA65, nkeys.AlgMLDSA87} {
 		t.Run(alg.String(), func(t *testing.T) {
 			opName := "OP_" + alg.String()
-			okp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, alg)
+			okp, err := nkeys.CreatePair(nkeys.PrefixByteOperator, alg)
 			require.NoError(t, err)
 
 			s, err := CreateStore(opName, storeDir, &NamedKey{Name: opName, KP: okp})
 			require.NoError(t, err)
 
-			oskp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, alg)
+			oskp, err := nkeys.CreatePair(nkeys.PrefixByteOperator, alg)
 			require.NoError(t, err)
 			osPub, err := oskp.PublicKey()
 			require.NoError(t, err)
@@ -136,14 +136,14 @@ func TestPQ_StoreDecodeChainAndPrincipalKeys(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, s.StoreRaw([]byte(opTok)))
 
-			akp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, alg)
+			akp, err := nkeys.CreatePair(nkeys.PrefixByteAccount, alg)
 			require.NoError(t, err)
 			aPub, err := akp.PublicKey()
 			require.NoError(t, err)
 			aID, err := akp.ID()
 			require.NoError(t, err)
 
-			askp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, alg)
+			askp, err := nkeys.CreatePair(nkeys.PrefixByteAccount, alg)
 			require.NoError(t, err)
 			asPub, err := askp.PublicKey()
 			require.NoError(t, err)
@@ -156,7 +156,7 @@ func TestPQ_StoreDecodeChainAndPrincipalKeys(t *testing.T) {
 			require.NoError(t, s.StoreRaw([]byte(accTok)))
 
 			// User signed by account signing key
-			ukp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, alg)
+			ukp, err := nkeys.CreatePair(nkeys.PrefixByteUser, alg)
 			require.NoError(t, err)
 			uPub, err := ukp.PublicKey()
 			require.NoError(t, err)
@@ -172,7 +172,7 @@ func TestPQ_StoreDecodeChainAndPrincipalKeys(t *testing.T) {
 			require.Equal(t, uc.Subject, gotUC.Subject)
 
 			// Activation signed by account signing key
-			targetKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, alg)
+			targetKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, alg)
 			require.NoError(t, err)
 			targetID, err := targetKP.ID()
 			require.NoError(t, err)
@@ -195,7 +195,7 @@ func TestPQ_StoreRotatedPrincipalAndDowngradeRatchet(t *testing.T) {
 	KeyStorePath = t.TempDir()
 	storeDir := t.TempDir()
 
-	okp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	okp, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
 	require.NoError(t, err)
 	oID, err := okp.ID()
 	require.NoError(t, err)
@@ -207,7 +207,7 @@ func TestPQ_StoreRotatedPrincipalAndDowngradeRatchet(t *testing.T) {
 	require.NoError(t, err)
 
 	// Start with classical Ed25519 account A_old
-	oldAccKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
+	oldAccKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	require.NoError(t, err)
 	oldID, err := oldAccKP.ID()
 	require.NoError(t, err)
@@ -221,7 +221,7 @@ func TestPQ_StoreRotatedPrincipalAndDowngradeRatchet(t *testing.T) {
 	require.NoError(t, s.StoreRaw([]byte(acTok)))
 
 	// Upgrade principal key A_old -> P1 via SetPrincipal (retaining A_old in SigningKeys).
-	p1KP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	p1KP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	require.NoError(t, err)
 	p1ID, err := p1KP.ID()
 	require.NoError(t, err)
@@ -257,7 +257,7 @@ func TestPQ_StoreRotatedPrincipalAndDowngradeRatchet(t *testing.T) {
 	require.True(t, Match(p1ID, resolvedKP))
 
 	// User signed by P1 with IssuerAccount = oldID stores and reads cleanly
-	ukp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	ukp, err := nkeys.CreatePair(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
 	require.NoError(t, err)
 	uPub, err := ukp.PublicKey()
 	require.NoError(t, err)
@@ -288,7 +288,7 @@ func TestPQ_StoreCoverageEdgeCases(t *testing.T) {
 	KeyStorePath = t.TempDir()
 	storeDir := t.TempDir()
 
-	okp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	okp, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
 	require.NoError(t, err)
 	oID, _ := okp.ID()
 	oPub, _ := okp.PublicKey()
@@ -299,7 +299,7 @@ func TestPQ_StoreCoverageEdgeCases(t *testing.T) {
 	_, err = ks.Store(okp)
 	require.NoError(t, err)
 
-	oskp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	oskp, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
 	require.NoError(t, err)
 	osPub, _ := oskp.PublicKey()
 	oc, err := s.ReadOperatorClaim()
@@ -309,7 +309,7 @@ func TestPQ_StoreCoverageEdgeCases(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, s.StoreRaw([]byte(opTok)))
 
-	akp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	akp, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	require.NoError(t, err)
 	aPub, _ := akp.PublicKey()
 	aID, _ := akp.ID()
@@ -319,7 +319,7 @@ func TestPQ_StoreCoverageEdgeCases(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, s.StoreRaw([]byte(aTok)))
 
-	ukp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	ukp, err := nkeys.CreatePair(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
 	require.NoError(t, err)
 	uPub, _ := ukp.PublicKey()
 	uc := jwt.NewUserClaims(uPub)
@@ -407,7 +407,7 @@ func TestStorePQ_DecodeStoreRawAndManagedHTTPGuards(t *testing.T) {
 	KeyStorePath = t.TempDir()
 	dir := t.TempDir()
 
-	okp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	okp, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
 	require.NoError(t, err)
 	oPub, _ := okp.PublicKey()
 	oID, _ := okp.ID()
@@ -421,7 +421,7 @@ func TestStorePQ_DecodeStoreRawAndManagedHTTPGuards(t *testing.T) {
 	require.NoError(t, s.StoreRaw([]byte(oTok)))
 
 	// Create PQ account + rotated principal + activation + rotation claims.
-	akp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	akp, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	require.NoError(t, err)
 	aPub, _ := akp.PublicKey()
 	aID, _ := akp.ID()
@@ -459,10 +459,10 @@ func TestStorePQ_DecodeStoreRawAndManagedHTTPGuards(t *testing.T) {
 	require.Error(t, s.StoreRaw([]byte(badNameTok)))
 
 	// ClaimType only parses; storing a user whose account isn't in the store fails.
-	unkAccKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	unkAccKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	require.NoError(t, err)
 	unkAccID, _ := unkAccKP.ID()
-	unkUKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	unkUKP, err := nkeys.CreatePair(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
 	require.NoError(t, err)
 	unkUPub, _ := unkUKP.PublicKey()
 	unkUC := jwt.NewUserClaims(unkUPub)
@@ -533,7 +533,7 @@ func TestStorePQ_DecodeStoreRawAndManagedHTTPGuards(t *testing.T) {
 	require.Contains(t, err.Error(), "not signed by operator")
 
 	// 3) Server returns a different account's JWT -> subject mismatch rejected!
-	otherKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	otherKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	require.NoError(t, err)
 	otherPub, _ := otherKP.PublicKey()
 	otherAC := jwt.NewAccountClaims(otherPub)

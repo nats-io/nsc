@@ -286,7 +286,7 @@ func Test_AddUserWithInteractiveCustomKey(t *testing.T) {
 	defer ts.Done(t)
 	ts.AddAccount(t, "A")
 
-	kp, err := nkeys.CreateUser()
+	kp, err := nkeys.CreateUser(nkeys.AlgEd25519)
 	require.NoError(t, err)
 	sk, err := kp.Seed()
 	require.NoError(t, err)
@@ -341,7 +341,7 @@ func Test_AddUserWithExistingNkey(t *testing.T) {
 	defer ts.Done(t)
 	ts.AddAccount(t, "A")
 
-	kp, err := nkeys.CreateUser()
+	kp, err := nkeys.CreateUser(nkeys.AlgEd25519)
 	require.NoError(t, err)
 	_, err = ts.KeyStore.Store(kp)
 	require.NoError(t, err)
@@ -426,7 +426,7 @@ func Test_AddUserWithSigningKeyOnly(t *testing.T) {
 	defer ts.Done(t)
 
 	// create a signing key
-	kp, err := nkeys.CreateAccount()
+	kp, err := nkeys.CreateAccount(nkeys.AlgEd25519)
 	require.NoError(t, err)
 	_, err = ts.KeyStore.Store(kp)
 	require.NoError(t, err)
@@ -459,7 +459,7 @@ func Test_AddUserWithSigningKeyInteractive(t *testing.T) {
 	defer ts.Done(t)
 
 	// create a signing key
-	kp, err := nkeys.CreateAccount()
+	kp, err := nkeys.CreateAccount(nkeys.AlgEd25519)
 	require.NoError(t, err)
 	_, err = ts.KeyStore.Store(kp)
 	require.NoError(t, err)

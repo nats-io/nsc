@@ -146,15 +146,20 @@ func TestGetMissingKey(t *testing.T) {
 }
 
 func CreateAccountKey(t *testing.T) (seed []byte, pub string, kp nkeys.KeyPair) {
-	return CreateTestNKey(t, nkeys.CreateAccount)
+	return CreateTestNKey(t, withAlg(nkeys.CreateAccount, nkeys.AlgEd25519))
 }
 
 func CreateOperatorKey(t *testing.T) (seed []byte, pub string, kp nkeys.KeyPair) {
-	return CreateTestNKey(t, nkeys.CreateOperator)
+	return CreateTestNKey(t, withAlg(nkeys.CreateOperator, nkeys.AlgEd25519))
 }
 
 func CreateUserKey(t *testing.T) (seed []byte, pub string, kp nkeys.KeyPair) {
-	return CreateTestNKey(t, nkeys.CreateUser)
+	return CreateTestNKey(t, withAlg(nkeys.CreateUser, nkeys.AlgEd25519))
+}
+
+// withAlg makes a factory from an nkeys create function and an algorithm
+func withAlg(f func(nkeys.Alg) (nkeys.KeyPair, error), alg nkeys.Alg) NKeyFactory {
+	return func() (nkeys.KeyPair, error) { return f(alg) }
 }
 
 func CreateTestNKey(t *testing.T, f NKeyFactory) ([]byte, string, nkeys.KeyPair) {
@@ -171,11 +176,11 @@ func CreateTestNKey(t *testing.T, f NKeyFactory) ([]byte, string, nkeys.KeyPair)
 }
 
 func CreateClusterKey(t *testing.T) (seed []byte, pub string, kp nkeys.KeyPair) {
-	return CreateTestNKey(t, nkeys.CreateCluster)
+	return CreateTestNKey(t, withAlg(nkeys.CreateCluster, nkeys.AlgEd25519))
 }
 
 func CreateServerKey(t *testing.T) (seed []byte, pub string, kp nkeys.KeyPair) {
-	return CreateTestNKey(t, nkeys.CreateServer)
+	return CreateTestNKey(t, withAlg(nkeys.CreateServer, nkeys.AlgEd25519))
 }
 
 func TestPubKeyType(t *testing.T) {
@@ -185,7 +190,7 @@ func TestPubKeyType(t *testing.T) {
 	_, upk, _ := CreateUserKey(t)
 	_, cpk, _ := CreateClusterKey(t)
 	_, spk, _ := CreateServerKey(t)
-	xkp, err := nkeys.CreateCurveKeys()
+	xkp, err := nkeys.CreateCurveKeys(nkeys.AlgX25519)
 	require.NoError(t, err)
 	xpk, err := xkp.PublicKey()
 	require.NoError(t, err)
@@ -218,7 +223,7 @@ func TestIsPublicKey(t *testing.T) {
 	_, upk, _ := CreateUserKey(t)
 	_, cpk, _ := CreateClusterKey(t)
 	_, spk, _ := CreateServerKey(t)
-	xkp, err := nkeys.CreateCurveKeys()
+	xkp, err := nkeys.CreateCurveKeys(nkeys.AlgX25519)
 	require.NoError(t, err)
 	xpk, err := xkp.PublicKey()
 	require.NoError(t, err)
@@ -606,7 +611,7 @@ func TestAllKeys(t *testing.T) {
 }
 
 func CreateCurveKey(t *testing.T) (seed []byte, pub string, kp nkeys.KeyPair) {
-	return CreateTestNKey(t, nkeys.CreateCurveKeys)
+	return CreateTestNKey(t, withAlg(nkeys.CreateCurveKeys, nkeys.AlgX25519))
 }
 
 func TestXKey_StoreAndRead(t *testing.T) {

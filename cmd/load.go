@@ -301,7 +301,7 @@ func (p *LoadParams) addUser(ctx ActionCtx) error {
 		return nil
 	}
 
-	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, p.accountKeyPair.Algorithm())
+	kp, err := nkeys.CreatePair(nkeys.PrefixByteUser, p.accountKeyPair.Algorithm())
 	if err != nil {
 		return err
 	}

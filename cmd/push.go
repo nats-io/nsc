@@ -171,7 +171,7 @@ func getSystemAccountUser(ctx ActionCtx, sysAccName, sysAccUserName, allowSub st
 			sysAccKp, err := ctx.StoreCtx().KeyStore.GetKeyPair(key)
 			if sysAccKp != nil && err == nil {
 				defer sysAccKp.Wipe()
-				tmpUsrKp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, sysAccKp.Algorithm())
+				tmpUsrKp, err := nkeys.CreatePair(nkeys.PrefixByteUser, sysAccKp.Algorithm())
 				if err == nil {
 					tmpUsrPub, err := tmpUsrKp.PublicKey()
 					if err == nil {

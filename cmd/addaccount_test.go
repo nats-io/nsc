@@ -31,7 +31,7 @@ func Test_AddAccount(t *testing.T) {
 
 	_, bar, _ := CreateAccountKey(t)
 	// a cluster key
-	ckp, err := nkeys.CreateCluster()
+	ckp, err := nkeys.CreateCluster(nkeys.AlgEd25519)
 	require.NoError(t, err)
 	cpk, err := ckp.PublicKey()
 	require.NoError(t, err)
@@ -205,7 +205,7 @@ func Test_AddAccountWithExistingKey(t *testing.T) {
 	ts := NewTestStore(t, "O")
 	defer ts.Done(t)
 
-	kp, err := nkeys.CreateAccount()
+	kp, err := nkeys.CreateAccount(nkeys.AlgEd25519)
 	require.NoError(t, err)
 	_, err = ts.KeyStore.Store(kp)
 	require.NoError(t, err)
@@ -223,7 +223,7 @@ func Test_AddManagedAccountWithExistingKey(t *testing.T) {
 	ts := NewTestStoreWithOperatorJWT(t, string(m["operator"]))
 	defer ts.Done(t)
 
-	kp, err := nkeys.CreateAccount()
+	kp, err := nkeys.CreateAccount(nkeys.AlgEd25519)
 	require.NoError(t, err)
 	_, err = ts.KeyStore.Store(kp)
 	require.NoError(t, err)
@@ -270,7 +270,7 @@ func Test_AddAccountWithSigningKeyOnly(t *testing.T) {
 	ts := NewTestStore(t, "O")
 	defer ts.Done(t)
 
-	kp, err := nkeys.CreateOperator()
+	kp, err := nkeys.CreateOperator(nkeys.AlgEd25519)
 	require.NoError(t, err)
 	_, err = ts.KeyStore.Store(kp)
 	require.NoError(t, err)

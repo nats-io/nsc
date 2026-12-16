@@ -613,7 +613,7 @@ func Test_BackupForeignIssuerIsInconsistent(t *testing.T) {
 			require.NoError(t, err)
 			ac, err := s.ReadAccountClaim("A")
 			require.NoError(t, err)
-			foreign, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, alg)
+			foreign, err := nkeys.CreatePair(nkeys.PrefixByteOperator, alg)
 			require.NoError(t, err)
 			token, err := ac.Encode(foreign)
 			require.NoError(t, err)
