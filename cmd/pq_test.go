@@ -14,14 +14,15 @@
 package cmd
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/jwt/v2"
-	"github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 	"github.com/nats-io/nsc/v2/cmd/store"
@@ -200,19 +201,12 @@ func Test_PQ2OperatorRotationAndSIGHUPHotReload(t *testing.T) {
 		"}\n"
 	require.NoError(t, os.WriteFile(confFile, []byte(confContent), 0600))
 
-	opts, err := server.ProcessConfigFile(confFile)
-	require.NoError(t, err)
-	opts.NoLog = true
-	opts.NoSigs = true
-	srv, err := server.NewServer(opts)
-	require.NoError(t, err)
-	go srv.Start()
-	require.True(t, srv.ReadyForConnections(5*time.Second))
-	defer srv.Shutdown()
+	ports := ts.RunServerWithConfig(t, confFile)
+	defer ts.StopServer()
 
 	// Connect classical user U before operator rotation.
 	uCreds := ts.KeyStore.CalcUserCredsPath("A", "U")
-	nc, err := nats.Connect(srv.ClientURL(), userCredentialsOption(uCreds))
+	nc, err := nats.Connect(strings.Join(ports.Nats, ","), userCredentialsOption(uCreds))
 	require.NoError(t, err)
 	defer nc.Close()
 
@@ -248,8 +242,10 @@ func Test_PQ2OperatorRotationAndSIGHUPHotReload(t *testing.T) {
 
 	// Changing operator subject on SIGHUP is rejected (requires rolling restart);
 	// existing client U stays connected.
-	require.NoError(t, os.WriteFile(opFile, rotBytes, 0600))
-	require.Error(t, srv.Reload())
+	require.NoError(t, os.WriteFile(opFile, bytes.TrimSpace(rotBytes), 0600))
+	if runtime.GOOS != "windows" {
+		require.Contains(t, ts.server.reloadError(t), "operator subject change")
+	}
 	require.NoError(t, nc.Flush())
 	_ = oldOpRaw
 

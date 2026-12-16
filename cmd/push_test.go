@@ -427,7 +427,7 @@ func Test_PushPullSigningKeysRequired(t *testing.T) {
 	require.NoError(t, os.WriteFile(serverConf, data, 0660))
 
 	ports := ts.RunServerWithConfig(t, serverConf)
-	defer ts.Server.Shutdown()
+	defer ts.StopServer()
 
 	_, err = ExecuteCmd(createEditOperatorCmd(),
 		"--account-jwt-server-url", ports.Nats[0],
@@ -486,7 +486,7 @@ func Test_PushPullScopedOnly(t *testing.T) {
 	require.NoError(t, os.WriteFile(serverConf, data, 0660))
 
 	ports := ts.RunServerWithConfig(t, serverConf)
-	defer ts.Server.Shutdown()
+	defer ts.StopServer()
 
 	_, err = ExecuteCmd(createEditOperatorCmd(),
 		"--account-jwt-server-url", ports.Nats[0],
@@ -547,7 +547,7 @@ func Test_PushPullScopedAndNormalOnly(t *testing.T) {
 	require.NoError(t, os.WriteFile(serverConf, data, 0660))
 
 	ports := ts.RunServerWithConfig(t, serverConf)
-	defer ts.Server.Shutdown()
+	defer ts.StopServer()
 
 	_, err = ExecuteCmd(createEditOperatorCmd(),
 		"--account-jwt-server-url", ports.Nats[0],
@@ -581,7 +581,7 @@ func Test_PushPullNormalOnly(t *testing.T) {
 	require.NoError(t, os.WriteFile(serverConf, data, 0660))
 
 	ports := ts.RunServerWithConfig(t, serverConf)
-	defer ts.Server.Shutdown()
+	defer ts.StopServer()
 
 	_, err = ExecuteCmd(createEditOperatorCmd(),
 		"--account-jwt-server-url", ports.Nats[0],

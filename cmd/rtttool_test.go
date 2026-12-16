@@ -14,11 +14,10 @@
 package cmd
 
 import (
-	"github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
 	"path/filepath"
+	"strings"
 	"testing"
-	"time"
 )
 
 func Test_RttTool(t *testing.T) {
@@ -30,7 +29,6 @@ func Test_RttTool(t *testing.T) {
 	oc, err := ts.Store.ReadOperatorClaim()
 	require.NoError(t, err)
 	oc.SystemAccount = ts.GetAccountPublicKey(t, "SYS")
-	oc.OperatorServiceURLs.Add("nats://127.0.0.1:4222")
 	token, err := oc.Encode(ts.OperatorKey)
 	require.NoError(t, err)
 	require.NoError(t, ts.Store.StoreRaw([]byte(token)))
@@ -41,20 +39,24 @@ func Test_RttTool(t *testing.T) {
 	serverconf := filepath.Join(ts.Dir, "server.conf")
 	_, err = ExecuteCmd(createServerConfigCmd(), []string{"--mem-resolver", "--config-file", serverconf}...)
 	require.NoError(t, err)
+	ports := ts.RunServerWithConfig(t, serverconf)
 
-	var opts server.Options
-	require.NoError(t, opts.ProcessConfigFile(serverconf))
-
-	s, err := server.NewServer(&opts)
-	require.NoError(t, err)
-
-	go s.Start()
-	if !s.ReadyForConnections(10 * time.Second) {
-		t.Fatal("Unable to start NATS Server in Go Routine")
+	// the server runs on a random port, so the operator's service url is set
+	// once it is known
+	serviceURL := ports.Nats[0]
+	for _, u := range ports.Nats {
+		if strings.Contains(u, "127.0.0.1") {
+			serviceURL = u
+		}
 	}
-	defer s.Shutdown()
+	oc, err = ts.Store.ReadOperatorClaim()
+	require.NoError(t, err)
+	oc.OperatorServiceURLs.Add(serviceURL)
+	token, err = oc.Encode(ts.OperatorKey)
+	require.NoError(t, err)
+	require.NoError(t, ts.Store.StoreRaw([]byte(token)))
 
 	out, err := ExecuteCmd(createToolRTTCmd(), "--account", "A", "--user", "a")
 	require.NoError(t, err)
-	require.Contains(t, out.Out, "round trip time to [nats://127.0.0.1:4222]")
+	require.Contains(t, out.Out, "round trip time to ["+serviceURL+"]")
 }
