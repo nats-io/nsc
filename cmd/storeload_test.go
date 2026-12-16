@@ -271,7 +271,7 @@ func Test_PullRefusesUnknownOperatorSigner(t *testing.T) {
 	// without its issuer key, and an ed25519 one, which verifies on its own
 	for _, alg := range []nkeys.Alg{nkeys.AlgMLDSA44, nkeys.AlgEd25519} {
 		t.Run(alg.String(), func(t *testing.T) {
-			okp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, alg)
+			okp, err := nkeys.CreatePair(nkeys.PrefixByteOperator, alg)
 			require.NoError(t, err)
 			as, m := RunTestAccountServerWithOperatorKP(t, okp, TasOpts{Vers: 2})
 			defer as.Close()
@@ -283,7 +283,7 @@ func Test_PullRefusesUnknownOperatorSigner(t *testing.T) {
 			require.NoError(t, err)
 
 			// the operator signs with a key that the local operator JWT doesn't have yet
-			sk, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, alg)
+			sk, err := nkeys.CreatePair(nkeys.PrefixByteOperator, alg)
 			require.NoError(t, err)
 			ac, ok := store.UnverifiedClaims[*jwt.AccountClaims](string(m[aid]))
 			require.True(t, ok)
@@ -333,7 +333,7 @@ func Test_PullUnknownSignerResolverHint(t *testing.T) {
 	op, err := ts.Store.ReadOperatorClaim()
 	require.NoError(t, err)
 	op.AccountServerURL = "nats://localhost:4222"
-	sk, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
+	sk, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
 	require.NoError(t, err)
 	skPub, err := sk.PublicKey()
 	require.NoError(t, err)
@@ -346,7 +346,7 @@ func Test_PullUnknownSignerResolverHint(t *testing.T) {
 	require.Contains(t, r.Message(), store.JwtName("O"))
 
 	// an issuer that isn't an operator key isn't a changed signing key
-	akp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
+	akp, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	require.NoError(t, err)
 	aPub, err := akp.PublicKey()
 	require.NoError(t, err)
@@ -356,7 +356,7 @@ func Test_PullUnknownSignerResolverHint(t *testing.T) {
 }
 
 func Test_PullDoesNotStoreForgedOperator(t *testing.T) {
-	okp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	okp, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
 	require.NoError(t, err)
 	as, m := RunTestAccountServerWithOperatorKP(t, okp, TasOpts{Vers: 2})
 	defer as.Close()
@@ -369,7 +369,7 @@ func Test_PullDoesNotStoreForgedOperator(t *testing.T) {
 	oc, ok := store.UnverifiedClaims[*jwt.OperatorClaims](string(m["operator"]))
 	require.True(t, ok)
 	oc.Tags.Add("forged")
-	other, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	other, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
 	require.NoError(t, err)
 	opk, err := okp.PublicKey()
 	require.NoError(t, err)

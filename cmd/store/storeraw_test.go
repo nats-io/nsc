@@ -33,16 +33,16 @@ func TestStoreRaw_UserSignature(t *testing.T) {
 	for _, alg := range []nkeys.Alg{nkeys.AlgEd25519, nkeys.AlgMLDSA44} {
 		t.Run(alg.String(), func(t *testing.T) {
 			KeyStorePath = t.TempDir()
-			okp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, alg)
+			okp, err := nkeys.CreatePair(nkeys.PrefixByteOperator, alg)
 			require.NoError(t, err)
 			s, err := CreateStore("O", t.TempDir(), &NamedKey{Name: "O", KP: okp})
 			require.NoError(t, err)
 
-			akp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, alg)
+			akp, err := nkeys.CreatePair(nkeys.PrefixByteAccount, alg)
 			require.NoError(t, err)
 			apk, err := akp.PublicKey()
 			require.NoError(t, err)
-			skp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, alg)
+			skp, err := nkeys.CreatePair(nkeys.PrefixByteAccount, alg)
 			require.NoError(t, err)
 			spk, err := skp.PublicKey()
 			require.NoError(t, err)
@@ -54,7 +54,7 @@ func TestStoreRaw_UserSignature(t *testing.T) {
 			require.NoError(t, s.StoreRaw([]byte(atok)))
 
 			user := func(name string) string {
-				ukp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, alg)
+				ukp, err := nkeys.CreatePair(nkeys.PrefixByteUser, alg)
 				require.NoError(t, err)
 				upk, err := ukp.PublicKey()
 				require.NoError(t, err)
@@ -86,9 +86,9 @@ func TestStoreRaw_UserSignature(t *testing.T) {
 			require.True(t, s.Has(Accounts, "A", Users, JwtName("old")))
 
 			// a user of an account that isn't in the store is refused
-			bkp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, alg)
+			bkp, err := nkeys.CreatePair(nkeys.PrefixByteAccount, alg)
 			require.NoError(t, err)
-			ukp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, alg)
+			ukp, err := nkeys.CreatePair(nkeys.PrefixByteUser, alg)
 			require.NoError(t, err)
 			upk, err := ukp.PublicKey()
 			require.NoError(t, err)

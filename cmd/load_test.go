@@ -29,12 +29,12 @@ func Test_LoadCommandPQAndClassical(t *testing.T) {
 			ts := NewEmptyStore(t)
 			defer ts.Done(t)
 
-			okp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, alg)
+			okp, err := nkeys.CreatePair(nkeys.PrefixByteOperator, alg)
 			require.NoError(t, err)
 			opPub, err := okp.PublicKey()
 			require.NoError(t, err)
 
-			akp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, alg)
+			akp, err := nkeys.CreatePair(nkeys.PrefixByteAccount, alg)
 			require.NoError(t, err)
 			aPub, err := akp.PublicKey()
 			require.NoError(t, err)
@@ -126,7 +126,7 @@ func Test_LoadCommandPQAndClassical(t *testing.T) {
 			require.Contains(t, err.Error(), "expected account seed")
 
 			// Different operator with same name rejected in addOperator.
-			otherOKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, alg)
+			otherOKP, err := nkeys.CreatePair(nkeys.PrefixByteOperator, alg)
 			require.NoError(t, err)
 			otherPub, _ := otherOKP.PublicKey()
 			otherOC := jwt.NewOperatorClaims(otherPub)

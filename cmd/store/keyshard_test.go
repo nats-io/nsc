@@ -36,7 +36,7 @@ func newShardKeyStore(t *testing.T) KeyStore {
 // newKey creates a key, returning it with its id, public key and seed.
 func newKey(t *testing.T, prefix nkeys.PrefixByte, alg nkeys.Alg) (kp nkeys.KeyPair, id string, pub string, seed []byte) {
 	t.Helper()
-	seed, pub, kp = CreateTestNKey(t, func() (nkeys.KeyPair, error) { return nkeys.CreatePairWithAlg(prefix, alg) })
+	seed, pub, kp = CreateTestNKey(t, func() (nkeys.KeyPair, error) { return nkeys.CreatePair(prefix, alg) })
 	id, err := kp.ID()
 	require.NoError(t, err)
 	return kp, id, pub, seed

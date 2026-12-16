@@ -371,7 +371,7 @@ func TestDescribeAccountMore(t *testing.T) {
 		Sampling:    100,
 	}
 
-	ekp, err := nkeys.CreateUser()
+	ekp, err := nkeys.CreateUser(nkeys.AlgEd25519)
 	require.NoError(t, err)
 	a, err := ekp.PublicKey()
 	require.NoError(t, err)

@@ -301,7 +301,7 @@ func (p *reIssueOperator) Run(ctx ActionCtx) (store.Status, error) {
 			r.AddError("invalid algorithm: %v", err)
 			return r, err
 		}
-		opKp, err = nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, alg)
+		opKp, err = nkeys.CreatePair(nkeys.PrefixByteOperator, alg)
 		if err != nil {
 			r.AddError("failed to generate new operator identity: %v", err)
 			return r, err

@@ -26,7 +26,7 @@ func Test_ImportAccountSelfSigned(t *testing.T) {
 	ts := NewTestStore(t, "O")
 	defer ts.Done(t)
 
-	akp, _ := nkeys.CreateAccount()
+	akp, _ := nkeys.CreateAccount(nkeys.AlgEd25519)
 	pk, _ := akp.PublicKey()
 	ac := jwt.NewAccountClaims(pk)
 	ac.Name = ac.Subject
@@ -61,9 +61,9 @@ func Test_ImportAccountOtherOperator(t *testing.T) {
 		_, err := ExecuteCmd(createAddOperatorCmd(), "--name", "O", "--alg", "mldsa44")
 		require.NoError(t, err)
 		reloadTestStore(t, ts, "O")
-		oKp, _ := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+		oKp, _ := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
 		oPub, _ := oKp.PublicKey()
-		akp, _ := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+		akp, _ := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 		pk, _ := akp.PublicKey()
 		ac := jwt.NewAccountClaims(pk)
 		ac.Name = ac.Subject

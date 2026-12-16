@@ -295,7 +295,7 @@ func Test_EditAccountSk(t *testing.T) {
 	ts := NewTestStore(t, "O")
 	defer ts.Done(t)
 
-	sk, err := nkeys.CreateOperator()
+	sk, err := nkeys.CreateOperator(nkeys.AlgEd25519)
 	require.NoError(t, err)
 	_, err = ts.KeyStore.Store(sk)
 	require.NoError(t, err)

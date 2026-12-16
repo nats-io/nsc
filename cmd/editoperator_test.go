@@ -171,7 +171,7 @@ func Test_EditOperatorRequireSigningKeys(t *testing.T) {
 	_, err = ExecuteCmd(createDeleteUserCmd(), []string{"--account", "A", "--name", "U", "--revoke"}...)
 	require.NoError(t, err)
 	checkAcc(t, ts, "A")
-	uk, err := nkeys.CreateUser()
+	uk, err := nkeys.CreateUser(nkeys.AlgEd25519)
 	require.NoError(t, err)
 	pubUk, err := uk.PublicKey()
 	require.NoError(t, err)

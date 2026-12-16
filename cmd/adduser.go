@@ -297,7 +297,7 @@ func (p *AddUserParams) Validate(ctx ActionCtx) error {
 		if err != nil {
 			return err
 		}
-		p.kp, err = nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, alg)
+		p.kp, err = nkeys.CreatePair(nkeys.PrefixByteUser, alg)
 		if err != nil {
 			return err
 		}
