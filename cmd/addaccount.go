@@ -136,7 +136,7 @@ func (p *AddAccountParams) Load(ctx ActionCtx) error {
 		if err != nil {
 			return err
 		}
-		p.akp, err = nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, alg)
+		p.akp, err = nkeys.CreatePair(nkeys.PrefixByteAccount, alg)
 		if err != nil {
 			return err
 		}

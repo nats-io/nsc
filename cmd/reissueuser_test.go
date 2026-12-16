@@ -380,7 +380,7 @@ func Test_PQ2ReissueUserClassicalSignerRefusesPQ(t *testing.T) {
 	require.Equal(t, before.Subject, uc.Subject)
 
 	// a pq --new-key is refused the same way
-	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	kp, err := nkeys.CreatePair(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
 	require.NoError(t, err)
 	seed, err := kp.Seed()
 	require.NoError(t, err)

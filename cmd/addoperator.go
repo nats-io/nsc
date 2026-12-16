@@ -267,7 +267,7 @@ func (p *AddOperatorParams) Validate(ctx ActionCtx) error {
 
 	if p.generate {
 		// stored by Run, so a refused operator leaves no key behind
-		p.signerKP, err = nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, alg)
+		p.signerKP, err = nkeys.CreatePair(nkeys.PrefixByteOperator, alg)
 		if err != nil {
 			return err
 		}
@@ -354,7 +354,7 @@ func (p *AddOperatorParams) Run(ctx ActionCtx) (store.Status, error) {
 		}
 		sysAccSigner := p.signerKP
 		if p.genSk {
-			sysAccSigner, err = nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, p.signerKP.Algorithm())
+			sysAccSigner, err = nkeys.CreatePair(nkeys.PrefixByteOperator, p.signerKP.Algorithm())
 			if err != nil {
 				return nil, err
 			}

@@ -107,5 +107,5 @@ func createPairWithAlg(prefix nkeys.PrefixByte, alg nkeys.Alg, fipsOp string) (n
 	if prefix == nkeys.PrefixByteCurve && alg == nkeys.AlgX25519 && fips.Enforced() {
 		return nil, fips.DisabledError(fipsOp, "X25519")
 	}
-	return nkeys.CreatePairWithAlg(prefix, alg)
+	return nkeys.CreatePair(prefix, alg)
 }

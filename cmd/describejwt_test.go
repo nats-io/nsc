@@ -184,9 +184,9 @@ func Test_DescribeJwtUserFromAnotherStore(t *testing.T) {
 	// without the account it is shown as not verified
 	for _, alg := range []nkeys.Alg{nkeys.AlgEd25519, nkeys.AlgMLDSA44} {
 		t.Run(alg.String(), func(t *testing.T) {
-			akp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, alg)
+			akp, err := nkeys.CreatePair(nkeys.PrefixByteAccount, alg)
 			require.NoError(t, err)
-			ukp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, alg)
+			ukp, err := nkeys.CreatePair(nkeys.PrefixByteUser, alg)
 			require.NoError(t, err)
 			upk, err := ukp.PublicKey()
 			require.NoError(t, err)

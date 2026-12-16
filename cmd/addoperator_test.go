@@ -279,7 +279,7 @@ func TestImportOperatorV2(t *testing.T) {
 	ts := NewEmptyStore(t)
 	defer ts.Done(t)
 
-	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
+	kp, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
 	require.NoError(t, err)
 	pub, err := kp.PublicKey()
 	require.NoError(t, err)

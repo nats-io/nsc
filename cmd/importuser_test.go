@@ -32,7 +32,7 @@ func Test_ImportUserCreds(t *testing.T) {
 	aKp, err := ts.KeyStore.GetKeyPair(aClaim.Subject)
 	require.NoError(t, err)
 
-	uKp, _ := nkeys.CreateUser()
+	uKp, _ := nkeys.CreateUser(nkeys.AlgEd25519)
 	pk, _ := uKp.PublicKey()
 	uc := jwt.NewUserClaims(pk)
 	uc.Name = uc.Subject
@@ -75,7 +75,7 @@ func Test_ImportUserJWT(t *testing.T) {
 	aKp, err := ts.KeyStore.GetKeyPair(aClaim.Subject)
 	require.NoError(t, err)
 
-	uKp, _ := nkeys.CreateUser()
+	uKp, _ := nkeys.CreateUser(nkeys.AlgEd25519)
 	pk, _ := uKp.PublicKey()
 	uc := jwt.NewUserClaims(pk)
 	uc.Name = uc.Subject
@@ -104,8 +104,8 @@ func Test_ImportUserJWT(t *testing.T) {
 func Test_ImportUserOtherAccount(t *testing.T) {
 	ts := NewTestStore(t, "O")
 	defer ts.Done(t)
-	aKp, _ := nkeys.CreateAccount()
-	uKp, _ := nkeys.CreateUser()
+	aKp, _ := nkeys.CreateAccount(nkeys.AlgEd25519)
+	uKp, _ := nkeys.CreateUser(nkeys.AlgEd25519)
 	pk, _ := uKp.PublicKey()
 	uc := jwt.NewUserClaims(pk)
 	uc.Name = uc.Subject

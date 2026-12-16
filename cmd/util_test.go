@@ -453,7 +453,11 @@ func CreateCurveKey(t *testing.T) (seed []byte, pub string, kp nkeys.KeyPair) {
 }
 
 func CreateNkey(t *testing.T, kind nkeys.PrefixByte) ([]byte, string, nkeys.KeyPair) {
-	kp, err := nkeys.CreatePair(kind)
+	alg := nkeys.AlgEd25519
+	if kind == nkeys.PrefixByteCurve {
+		alg = nkeys.AlgX25519
+	}
+	kp, err := nkeys.CreatePair(kind, alg)
 	require.NoError(t, err)
 
 	seed, err := kp.Seed()

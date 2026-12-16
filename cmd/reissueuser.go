@@ -195,7 +195,7 @@ func (p *ReIssueUserParams) Validate(ctx ActionCtx) error {
 			p.signerKP.Algorithm().String(), sid)
 	}
 	if p.newUserKP == nil {
-		if p.newUserKP, err = nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, alg); err != nil {
+		if p.newUserKP, err = nkeys.CreatePair(nkeys.PrefixByteUser, alg); err != nil {
 			return err
 		}
 		p.newKeyGen = true
