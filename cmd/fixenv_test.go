@@ -230,14 +230,20 @@ func Test_FixWarnsOnXKeyUnderFIPS(t *testing.T) {
 	// a fixed throwaway seed - curve keys cannot be generated under fips
 	xseed := "SXACLDJXFFH6ITGTWYAGGRXXZFBF3BXCPPFKNTZWJZ6ICXGBUMHE2PGOG4"
 	require.NoError(t, WriteFile(filepath.Join(in, "xk.nk"), []byte(xseed)))
+	// and one in a decorated seed file
+	armored := "-----BEGIN CURVE NKEY SEED-----\n" + xseed + "\n------END CURVE NKEY SEED------\n"
+	require.NoError(t, WriteFile(filepath.Join(in, "xk_armored.nk"), []byte(armored)))
 
 	p := &FixCmd{Keys: map[string]string{}}
 	p.in = []string{in}
 	r, err := p.LoadNKeys(nil)
 	require.NoError(t, err)
 	require.Equal(t, store.WARN, r.Code())
-	require.Len(t, r.Details, 1)
-	require.Contains(t, r.Details[0].Message(), "FIPS")
+	require.Len(t, r.Details, 2)
+	for _, d := range r.Details {
+		require.Equal(t, store.WARN, d.Code())
+		require.Contains(t, d.Message(), "FIPS")
+	}
 	require.Empty(t, p.Keys)
 }
 

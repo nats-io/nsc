@@ -166,7 +166,7 @@ func (p *AddOperatorParams) Load(ctx ActionCtx) error {
 			return fmt.Errorf("error reading %#q: %v", p.jwtPath, err)
 		}
 
-		token, err := jwt.ParseDecoratedJWT(data)
+		token, err := extractJWT(data)
 		if err != nil {
 			return err
 		}

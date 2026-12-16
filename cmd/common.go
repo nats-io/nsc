@@ -23,6 +23,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -656,7 +657,7 @@ func userCredentialsOption(credsPath string) nats.Option {
 			return "", err
 		}
 		defer clear(data)
-		return nkeys.ParseDecoratedJWT(data)
+		return extractJWT(data)
 	}
 	sigCB := func(nonce []byte) ([]byte, error) {
 		data, err := os.ReadFile(credsPath)
@@ -664,7 +665,7 @@ func userCredentialsOption(credsPath string) nats.Option {
 			return nil, err
 		}
 		defer clear(data)
-		kp, err := nkeys.ParseDecoratedNKey(data)
+		kp, err := extractSeedOfKind(data, nkeys.PrefixByteOperator, nkeys.PrefixByteAccount, nkeys.PrefixByteUser)
 		if err != nil {
 			return nil, err
 		}
@@ -672,4 +673,32 @@ func userCredentialsOption(credsPath string) nats.Option {
 		return signClientAuthNonce(kp, nonce)
 	}
 	return nats.UserJWT(userCB, sigCB)
+}
+
+// extractJWT returns the JWT in data, a JWT or creds file, decorated or not.
+func extractJWT(data []byte) (string, error) {
+	v, err := nkeys.FindBlock(data, nkeys.BlockJWT)
+	if err != nil {
+		return "", err
+	}
+	return string(v), nil
+}
+
+// extractSeedOfKind returns the key pair for the seed in data, a seed or
+// creds file, decorated or not, if the seed is one of kinds. The seed isn't
+// copied out of data, so clearing data clears it.
+func extractSeedOfKind(data []byte, kinds ...nkeys.PrefixByte) (nkeys.KeyPair, error) {
+	seed, err := nkeys.FindBlock(data, nkeys.BlockSeed)
+	if err != nil {
+		return nil, err
+	}
+	kind, _, raw, err := nkeys.DecodeSeed(seed)
+	clear(raw)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Contains(kinds, kind) {
+		return nil, fmt.Errorf("%w: unexpected %s seed", nkeys.ErrInvalidNkeySeed, kind)
+	}
+	return nkeys.FromSeed(seed)
 }

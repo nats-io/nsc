@@ -270,7 +270,7 @@ func (p *InitCmdParams) createStore(cmd *cobra.Command) error {
 		if err != nil {
 			return err
 		}
-		token, err = jwt.ParseDecoratedJWT(d)
+		token, err = extractJWT(d)
 		if err != nil {
 			return fmt.Errorf("error importing operator jwt: %v", err)
 		}

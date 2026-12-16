@@ -231,7 +231,7 @@ func (p *ExpirationsParams) Run(ctx ActionCtx) (store.Status, error) {
 			if err != nil {
 				return nil, err
 			}
-			token, err := jwt.ParseDecoratedJWT(d)
+			token, err := extractJWT(d)
 			if err != nil {
 				return nil, err
 			}

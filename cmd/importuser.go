@@ -89,12 +89,16 @@ func (p *ImportUser) Run(ctx ActionCtx) (store.Status, error) {
 	theJWT := strings.TrimSpace(string(content))
 	var kp nkeys.KeyPair
 	if !strings.HasPrefix(theJWT, "ey") {
-		theJWT, err = jwt.ParseDecoratedJWT(content)
+		theJWT, err = extractJWT(content)
 		if err != nil {
 			r.AddError("failed to parse decorated JWT in %q: %v", p.file, err)
 			return r, err
 		}
-		if kp, err = jwt.ParseDecoratedUserNKey(content); err != nil {
+		seed, err := nkeys.FindBlock(content, nkeys.BlockUserSeed)
+		if err == nil {
+			kp, err = nkeys.FromSeed(seed)
+		}
+		if err != nil {
 			r.AddWarning("failed to parse decorated key in %#q: %v", p.file, err)
 		}
 	}

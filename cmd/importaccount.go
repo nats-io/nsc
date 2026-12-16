@@ -73,7 +73,7 @@ func (p *fileImport) Load(ctx ActionCtx) (err error) {
 	if err != nil {
 		return err
 	}
-	s, err := jwt.ParseDecoratedJWT(p.content)
+	s, err := extractJWT(p.content)
 	if err != nil {
 		return err
 	}

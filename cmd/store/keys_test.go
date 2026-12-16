@@ -284,23 +284,23 @@ func TestExtractSeed_FromCredsBlock(t *testing.T) {
 }
 
 func TestExtractSeed_MultilineSeed(t *testing.T) {
-	seed, pk, _ := CreateUserKey(t)
-	// markers present, seed split across lines (ExtractSeed joins them)
+	seed, _, _ := CreateUserKey(t)
+	// a seed is a single line; one split across lines isn't a valid seed
 	half := len(seed) / 2
 	creds := "-----BEGIN USER NKEY SEED-----\n" +
 		string(seed[:half]) + "\n" +
 		string(seed[half:]) + "\n" +
 		"------END USER NKEY SEED------\n"
-	kp, err := ExtractSeed(creds)
-	require.NoError(t, err)
-	got, err := kp.PublicKey()
-	require.NoError(t, err)
-	require.Equal(t, pk, got)
+	_, err := ExtractSeed(creds)
+	require.Error(t, err)
 }
 
-func TestExtractSeed_Malformed(t *testing.T) {
-	_, err := ExtractSeed("not a seed and not creds")
-	require.Error(t, err)
+func TestExtractSeedText(t *testing.T) {
+	seed, _, _ := CreateUserKey(t)
+	armor := "-----BEGIN USER NKEY SEED-----\n" + string(seed) + "\n------END USER NKEY SEED------\n"
+	require.Equal(t, string(seed), ExtractSeedText(armor))
+	require.Equal(t, string(seed), ExtractSeedText(" "+string(seed)+"\r\n"))
+	require.Equal(t, "", ExtractSeedText("not a seed and not creds"))
 }
 
 func TestRelCredsPath(t *testing.T) {
