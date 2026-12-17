@@ -18,7 +18,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
@@ -35,27 +34,14 @@ func createReIssueAccountCmd() *cobra.Command {
 preserving the account's immutable canonical ID (sub), JetStream storage, imports/exports,
 and operator system_account reference.
 
-The command does one of three things:
-
-In a non-managed store, it updates the account principal key via SetPrincipal and signs
+The command needs a non-managed store that holds the operator signing key and the
+outgoing principal key. It updates the account principal key via SetPrincipal and signs
 the updated AccountClaims with the operator.
 
-In a managed store, the operator key is not available. The command writes an account
-rotation request to --output-file and keeps the new key. Send the request to the
-operator. The outgoing principal key signs the request, which proves that the owner of
-the account wants the change. The request expires after --expires.
-
-In a non-managed store with --request, the operator applies a rotation request from the
-owner of an account. Then the owner gets the updated account with "nsc pull", or with
-"nsc import account --overwrite" if the operator sends the JWT.
-
-If the outgoing principal key is lost, use --force. The owner then signs the request
-with the new key, which proves only that the owner has the new key. The operator must
-identify the sender by other means and must also use --force to accept that request.`,
+In a managed store the operator key is not available. Ask the operator for the change
+with "nsc csr create-id-change-request" instead.`,
 		Example: `nsc reissue account -n A --alg mldsa44
-nsc reissue account -n A --alg mldsa44 --convert-to-signing-key
-nsc reissue account -n A -o A-rotation.jwt --expires 1h
-nsc reissue account -n A --request A-rotation.jwt`,
+nsc reissue account -n A --alg mldsa44 --convert-to-signing-key`,
 		Args:         cobra.MaximumNArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -69,10 +55,7 @@ nsc reissue account -n A --request A-rotation.jwt`,
 	cmd.Flags().BoolVar(&params.convertToSigningKey, "convert-to-signing-key", false, "turn the outgoing principal key into a signing key during the transition (forbidden under strict signing key mode)")
 	cmd.Flags().StringVar(&params.newKeyPath, "new-key", "", "optional seed or path to seed for the incoming post-quantum account principal key")
 	cmd.Flags().StringVar(&params.oldKeyPath, "old-key", "", "optional seed or path to seed for the outgoing account principal key")
-	cmd.Flags().StringVarP(&params.outputFile, "output-file", "o", "", "write the reissued Account JWT, or in a managed store the rotation request, to file ('--' for stdout)")
-	cmd.Flags().StringVar(&params.requestFile, "request", "", "apply the account rotation request in this file (operator, non-managed store)")
-	cmd.Flags().StringVar(&params.expires, "expires", "1h", "lifetime of the rotation request that a managed store writes (e.g. 15m, 1h, 1d)")
-	cmd.Flags().BoolVar(&params.force, "force", false, "rotate without proof from the outgoing principal key, for a lost key: write a request signed by the new key, or accept such a request")
+	cmd.Flags().StringVarP(&params.outputFile, "output-file", "o", "", "write the reissued Account JWT to file ('--' for stdout)")
 
 	return cmd
 }
@@ -90,16 +73,12 @@ type ReIssueAccountParams struct {
 	newKeyPath          string
 	oldKeyPath          string
 	outputFile          string
-	requestFile         string
-	expires             string
-	force               bool
 
-	op         *jwt.OperatorClaims
-	claim      *jwt.AccountClaims
-	oldAccKP   nkeys.KeyPair
-	newAccKP   nkeys.KeyPair
-	newKeyGen  bool
-	requestExp int64
+	op        *jwt.OperatorClaims
+	claim     *jwt.AccountClaims
+	oldAccKP  nkeys.KeyPair
+	newAccKP  nkeys.KeyPair
+	newKeyGen bool
 }
 
 func (p *ReIssueAccountParams) SetDefaults(ctx ActionCtx) error {
@@ -145,53 +124,24 @@ func (p *ReIssueAccountParams) PostInteractive(_ ActionCtx) error {
 func (p *ReIssueAccountParams) Validate(ctx ActionCtx) error {
 	s := ctx.StoreCtx().Store
 	ks := ctx.StoreCtx().KeyStore
-	managed := s.IsManaged()
+
+	if s.IsManaged() {
+		return fmt.Errorf("a managed store does not hold the operator key: ask the operator to change the identity of account %q with `nsc csr create-id-change-request -a %s`", p.claim.Name, p.claim.Name)
+	}
 
 	if !nkeys.Algorithm(p.op.Subject).IsPostQuantum() {
 		return fmt.Errorf("account principal rotation requires a post-quantum operator; run `nsc reissue operator --alg mldsa44 --convert-to-signing-key` first")
-	}
-
-	switch {
-	case managed && p.requestFile != "":
-		return errors.New("a managed store cannot apply a rotation request; send the request to the operator")
-	case managed && p.outputFile == "":
-		return errors.New("managed stores require --output-file to write the account rotation request")
-	case managed && p.convertToSigningKey:
-		return errors.New("--convert-to-signing-key is for the operator, when it applies the rotation request")
-	case !managed && ctx.CurrentCmd().Flags().Changed("expires"):
-		return errors.New("--expires sets the lifetime of a rotation request, which only a managed store writes")
-	case p.requestFile != "" && (p.newKeyPath != "" || p.oldKeyPath != "" || p.algStr != ""):
-		return errors.New("--request cannot be combined with --new-key, --old-key or --alg")
-	case p.force && p.oldKeyPath != "":
-		return errors.New("--force is for a lost outgoing key and cannot be combined with --old-key")
 	}
 
 	if p.convertToSigningKey && (p.op.StrictSigningKeyUsage || p.claim.StrictSigningKeyUsage) {
 		return errors.New("--convert-to-signing-key is not allowed when strict signing key usage is enabled")
 	}
 
-	// Resolve operator signer in non-managed stores. When -K is omitted, prefer
-	// an authorized post-quantum operator key so accounts still signed by a
-	// retained classical O_old automatically upgrade to a PQ operator signer.
-	if !managed {
-		signers, err := GetOperatorSigners(ctx)
-		if err != nil {
-			return err
-		}
-		p.SignerParams.SetRequirePostQuantum(true)
-		if err := p.SignerParams.ResolveWithPriority(ctx, p.claim.Issuer); err != nil {
-			return err
-		}
-		ok, err := ValidSigner(p.signerKP, signers)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return errors.New("invalid operator signer")
-		}
-		if !p.signerKP.Algorithm().IsPostQuantum() {
-			return fmt.Errorf("operator signing key must be post-quantum to sign rotated account (got %s)", p.signerKP.Algorithm().String())
-		}
+	// resolve the operator signer. when -K is omitted, prefer an authorized
+	// post-quantum operator key so accounts still signed by a retained
+	// classical O_old automatically upgrade to a PQ operator signer.
+	if err := p.resolvePQOperatorSigner(ctx); err != nil {
+		return err
 	}
 
 	oldPrincipalID := p.claim.PrincipalID()
@@ -199,22 +149,12 @@ func (p *ReIssueAccountParams) Validate(ctx ActionCtx) error {
 		return errors.New("stored account has no valid principal key")
 	}
 
-	var err error
-	if p.requestFile != "" {
-		if err = p.loadRequest(); err != nil {
-			return err
-		}
-	} else {
-		// The outgoing account principal private key authorizes the rotation.
-		// With --force the key is lost and there is no such proof.
-		if !p.force {
-			if err = p.resolveOldKey(ks, oldPrincipalID); err != nil {
-				return err
-			}
-		}
-		if err = p.resolveNewKey(ks); err != nil {
-			return err
-		}
+	// the outgoing account principal private key authorizes the rotation
+	if err := p.resolveOldKey(ks, oldPrincipalID); err != nil {
+		return err
+	}
+	if err := p.resolveNewKey(ks); err != nil {
+		return err
 	}
 	if !p.newAccKP.Algorithm().IsPostQuantum() {
 		return fmt.Errorf("incoming account principal key must be post-quantum (got %s)", p.newAccKP.Algorithm().String())
@@ -231,38 +171,31 @@ func (p *ReIssueAccountParams) Validate(ctx ActionCtx) error {
 		return fmt.Errorf("incoming principal key %q is already registered in account signing_keys", newID)
 	}
 
-	if managed {
-		p.requestExp, err = ParseExpiry(p.expires)
-		if err != nil {
-			return fmt.Errorf("invalid --expires %q: %w", p.expires, err)
-		}
-		if p.requestExp <= time.Now().UTC().Unix() {
-			return fmt.Errorf("--expires %q must resolve to a bounded future timestamp", p.expires)
-		}
-	}
-
 	return nil
 }
 
-// loadRequest reads the rotation request of an account owner and takes the
-// new principal key from it.
-func (p *ReIssueAccountParams) loadRequest() error {
-	d, err := Read(p.requestFile)
+// resolvePQOperatorSigner resolves a post-quantum operator key that may sign
+// the account.
+func (p *ReIssueAccountParams) resolvePQOperatorSigner(ctx ActionCtx) error {
+	signers, err := GetOperatorSigners(ctx)
 	if err != nil {
 		return err
 	}
-	newPub, byPrincipal, err := verifyRotationRequest(string(d), p.claim, time.Now())
+	p.SignerParams.SetRequirePostQuantum(true)
+	if err := p.SignerParams.ResolveWithPriority(ctx, p.claim.Issuer); err != nil {
+		return err
+	}
+	ok, err := ValidSigner(p.signerKP, signers)
 	if err != nil {
 		return err
 	}
-	if !byPrincipal && !p.force {
-		return fmt.Errorf("the principal key %q of account %q did not sign the rotation request, so the request does not prove who sent it; identify the sender by other means, then use --force to accept the request",
-			p.claim.PrincipalID(), p.claim.Name)
+	if !ok {
+		return errors.New("invalid operator signer")
 	}
-	// the request proved the outgoing key, so no proof is missing
-	p.force = !byPrincipal
-	p.newAccKP, err = nkeys.FromPublicKey(newPub)
-	return err
+	if !p.signerKP.Algorithm().IsPostQuantum() {
+		return fmt.Errorf("operator signing key must be post-quantum to sign rotated account (got %s)", p.signerKP.Algorithm().String())
+	}
+	return nil
 }
 
 func (p *ReIssueAccountParams) resolveOldKey(ks store.KeyStore, oldPrincipalID string) error {
@@ -275,10 +208,10 @@ func (p *ReIssueAccountParams) resolveOldKey(ks store.KeyStore, oldPrincipalID s
 	} else {
 		p.oldAccKP, err = ks.GetKeyPair(oldPrincipalID)
 		if err != nil || p.oldAccKP == nil {
-			return fmt.Errorf("outgoing account principal private key %q not found in keystore; pass --old-key, or --force if the key is lost", oldPrincipalID)
+			return fmt.Errorf("outgoing account principal private key %q not found in keystore; pass --old-key", oldPrincipalID)
 		}
 		if _, serr := p.oldAccKP.Seed(); serr != nil {
-			return fmt.Errorf("outgoing account principal key %q does not contain a private seed; pass --old-key, or --force if the key is lost", oldPrincipalID)
+			return fmt.Errorf("outgoing account principal key %q does not contain a private seed; pass --old-key", oldPrincipalID)
 		}
 	}
 	if !store.Match(oldPrincipalID, p.oldAccKP) {
@@ -321,9 +254,7 @@ func (p *ReIssueAccountParams) Run(ctx ActionCtx) (store.Status, error) {
 	r := store.NewDetailedReport(true)
 	s := ctx.StoreCtx().Store
 	ks := ctx.StoreCtx().KeyStore
-	if p.oldAccKP != nil {
-		defer p.oldAccKP.Wipe()
-	}
+	defer p.oldAccKP.Wipe()
 	defer p.newAccKP.Wipe()
 
 	oldPrincipalID := p.claim.PrincipalID()
@@ -335,10 +266,6 @@ func (p *ReIssueAccountParams) Run(ctx ActionCtx) (store.Status, error) {
 	newPub, err := p.newAccKP.PublicKey()
 	if err != nil {
 		return nil, err
-	}
-
-	if s.IsManaged() {
-		return p.writeRequest(ctx, r, newID, newPub)
 	}
 
 	nextAC := *p.claim
@@ -353,11 +280,8 @@ func (p *ReIssueAccountParams) Run(ctx ActionCtx) (store.Status, error) {
 		return nil, fmt.Errorf("failed to sign rotated account jwt: %w", err)
 	}
 
-	// a rotation request holds only the public key of the new principal
-	if p.requestFile == "" {
-		if err := p.storeNewKey(ks, r, newID); err != nil {
-			return nil, err
-		}
+	if err := p.storeNewKey(ks, r, newID); err != nil {
+		return nil, err
 	}
 	if err := p.writeOutput(ctx, r, "account JWT", outJWT); err != nil {
 		return nil, err
@@ -375,9 +299,6 @@ func (p *ReIssueAccountParams) Run(ctx ActionCtx) (store.Status, error) {
 
 	r.AddOK("rotated account %q (ID %s unchanged) principal key from %s to %s (%s)",
 		nextAC.Name, nextAC.Subject, oldPrincipalID, newID, p.newAccKP.Algorithm().String())
-	if p.force {
-		r.AddWarning("rotated account %q without proof from the outgoing principal key %q (--force)", nextAC.Name, oldPrincipalID)
-	}
 	if p.convertToSigningKey {
 		r.AddOK("retained outgoing principal key %q in signing_keys", oldPrincipalID)
 		if !nkeys.Algorithm(oldPrincipalID).IsPostQuantum() {
@@ -393,32 +314,6 @@ func (p *ReIssueAccountParams) Run(ctx ActionCtx) (store.Status, error) {
 	}
 	warnIfSigningWithRootKey(ctx, r, p.signerKP, "")
 
-	return r, nil
-}
-
-// writeRequest writes the rotation request of a managed store. The account in
-// the store does not change until the operator applies the request.
-func (p *ReIssueAccountParams) writeRequest(ctx ActionCtx, r *store.Report, newID, newPub string) (store.Status, error) {
-	signer := p.oldAccKP
-	if p.force {
-		signer = p.newAccKP
-	}
-	request, err := encodeRotationRequest(p.claim, newPub, p.requestExp, signer)
-	if err != nil {
-		return nil, fmt.Errorf("failed to encode account rotation request: %w", err)
-	}
-	if err := p.storeNewKey(ctx.StoreCtx().KeyStore, r, newID); err != nil {
-		return nil, err
-	}
-	if err := p.writeOutput(ctx, r, "account rotation request", request); err != nil {
-		return nil, err
-	}
-	r.AddOK("the request to rotate account %q to principal key %s expires at %s; send it to the operator",
-		p.claim.Name, newID, time.Unix(p.requestExp, 0).UTC().Format(time.RFC3339))
-	r.AddOK("after the operator applies the request, get the updated account with `nsc pull`, or with `nsc import account --overwrite` if the operator sends you the JWT")
-	if p.force {
-		r.AddWarning("the outgoing principal key %q did not sign the request (--force); the operator must identify you by other means before it accepts the request", p.claim.PrincipalID())
-	}
 	return r, nil
 }
 
