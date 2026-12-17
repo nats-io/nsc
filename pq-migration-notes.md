@@ -52,7 +52,7 @@ working until it has been replaced.
 | 2 | accounts are re-signed by the post-quantum operator key | `nsc edit account --resign` |
 | 3 | accounts get a post-quantum identity key | `nsc reissue account` |
 | 4 | accounts get post-quantum signing keys | `nsc edit signing-key --copy`, `nsc edit account --sk generate` |
-| 5 | users are re-signed by the post-quantum account keys | `nsc edit user --resign` |
+| 5 | users are re-signed by the post-quantum account keys, and activation tokens are replaced | `nsc edit user --resign`, `nsc generate activation` |
 | 6 | users get a post-quantum key (optional) | `nsc reissue user` |
 | 7 | the old Ed25519 keys are removed | `nsc edit account --rm-sk`, `nsc edit operator --rm-sk` |
 
@@ -77,7 +77,7 @@ ready:
 - **reissue** gives an entity a post-quantum key of its own. With
   `--convert-to-signing-key`, the old identity key stays as a signing key, so
   any artifacts issued with it (accounts, users, activations) stay valid until
-  you re-sign them.
+  you re-sign or replace them.
 
 | | re-sign (`edit … --resign`) | reissue (`reissue …`) |
 | --- | --- | --- |
@@ -347,10 +347,11 @@ Requires a post-quantum operator (step 1).
 - The account gets a new ML-DSA principal key (ML-DSA-44 by default; `--alg`
   selects `mldsa65` or `mldsa87`).
 - `--convert-to-signing-key` keeps the old principal key as an account signing
-  key, so users it signed stay valid. Without it, those users fail
-  authentication; nsc warns, and `nsc validate -A` lists them. To recover, add
-  the old principal public key back: `nsc edit account -n <account> --sk <old
-  principal public key>`.
+  key, so users and activation tokens it signed stay valid. Without it, those
+  users fail authentication and those imports stop working; nsc warns about the
+  users and `nsc validate -A` lists them, but neither reports the imports. To
+  recover, add the old principal public key back: `nsc edit account -n
+  <account> --sk <old principal public key>`.
 - Under strict signing key usage, `--convert-to-signing-key` is not allowed:
   move users signed by the principal key to an account signing key first.
 
@@ -526,6 +527,38 @@ The scoped user `s`, re-signed with `-K svc-pq`:
 +  "iss": "APQ2RA…6P3Q",  // nkey: account ID (ML-DSA-44, hash of the public key)
 ```
 
+### Activation tokens
+
+There is a nuance with important implications for private exports: an account
+that imports one holds an activation token, a JWT signed by one of the
+exporting account's keys. Like a user JWT, the token is valid only while its
+signing key belongs to the exporting account, so a token signed by an old
+Ed25519 key stops working in step 7, and the server drops the import. Unlike a
+user, a token can't be re-signed, and neither `--rm-sk` nor `nsc validate -A`
+reports one signed by a removed key.
+
+Replace each token now: generate a new one signed by an unscoped post-quantum
+key (a scoped key can't sign activation tokens), then replace the import with
+it. Skip an import whose token has expired or whose activation you revoked
+(`nsc revocations list-activations`): a new token would restore the access.
+
+```
+nsc generate activation -a <exporter> -s <import subject> -t <importer> -K <unscoped account pq key> -o <token file>
+nsc delete import -a <importer> -s <import subject>
+nsc add import -a <importer> --token <token file>
+```
+
+`<import subject>` is the old import's subject, not its `--local-subject`, and
+can be narrower than the export's; a token for the export's subject would widen
+the import. Deleting the import drops its other options, so pass
+`--local-subject`, `--name`, `--share` or `--allow-trace` to `add import`
+again; if the old token had an expiry, give the new one an expiry with
+`--expiry`. nsc keeps no record of tokens sent to importing accounts managed in
+other stores: send each owner a new token, and remove the keys in step 7 only
+after they deploy it. `nsc validate -A` can't check post-quantum tokens: it
+warns that each one's "signature was not verified (issuer key required)", valid
+or not.
+
 Check the change before deploying it:
 
 ```
@@ -575,7 +608,8 @@ nsc validate -A
 
 ## Step 7: remove the old Ed25519 keys
 
-Once every account and user has been re-signed:
+Once every account and user has been re-signed, and every activation token
+replaced (step 5):
 
 ```
 nsc edit account -n <account> --rm-sk <old key>
@@ -585,9 +619,11 @@ nsc edit operator --rm-sk <old key>
 Remove the old principal keys kept by `--convert-to-signing-key`, and the old
 signing keys. Once the change is deployed, anything a removed key signed is no
 longer authorized: an account or user whose JWT was issued by a removed key
-fails, since its issuer is no longer a key of the operator or account. JWTs
-signed by the post-quantum keys are not affected. nsc warns when accounts or
-users are still signed by a removed key; run `nsc validate -A` before deploying.
+fails, since its issuer is no longer a key of the operator or account, and an
+import whose activation token a removed key signed stops working. JWTs signed
+by the post-quantum keys are not affected. nsc warns when accounts or users are
+still signed by a removed key, but not activation tokens (step 5); run `nsc
+validate -A` before deploying.
 
 After this step, only ML-DSA keys are left:
 
@@ -626,6 +662,7 @@ nsc validate -A
 
 ## After the migration
 
-`nsc validate -A` reports no issues, `nsc describe` shows ML-DSA keys for the
+`nsc validate -A` reports no issues apart from the unverified-signature warning
+on post-quantum activation tokens, `nsc describe` shows ML-DSA keys for the
 operator, every account principal, the signing keys and (after step 6) the
 users, and clients connect with the creds distributed in steps 5 and 6.
