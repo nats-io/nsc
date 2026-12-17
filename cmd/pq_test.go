@@ -1133,11 +1133,11 @@ func Test_PQ2ReissueOperatorAndAccountEdgeCases(t *testing.T) {
 
 	_, err = ExecuteCmd(createReIssueAccountCmd(), "--name", "A", "--alg", "mldsa44", "--old-key", string(accSeed))
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "does not match active principal key")
+	require.Contains(t, err.Error(), "is not the current identity key")
 
 	_, err = ExecuteCmd(createReIssueAccountCmd(), "--name", "A", "--new-key", string(accSeed))
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "must be post-quantum")
+	require.Contains(t, err.Error(), "--new-key must be a post-quantum key")
 
 	// Add a PQ account signing key and try to promote it as --new-key.
 	acSKKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
@@ -1614,7 +1614,7 @@ func Test_PQ2ReissueStrictJetStreamTiersAndFixHelpers(t *testing.T) {
 	require.NoError(t, ts2.KeyStore.Remove(accCur.PrincipalID()))
 	_, err = ExecuteCmd(createReIssueAccountCmd(), "--name", "ACC", "--alg", "mldsa65")
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "not found in keystore")
+	require.Contains(t, err.Error(), "is not in the keystore")
 
 	// Exercise `nsc validate` unverified PQ account + unverified PQ operator paths (validate.go).
 	forOpKP, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
