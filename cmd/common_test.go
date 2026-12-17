@@ -586,3 +586,58 @@ func Test_NameFlagArgOnlyOnEmpty(t *testing.T) {
 		require.Equal(t, v.out, r, "failed test %d", i)
 	}
 }
+
+// userCreds is a creds file for a new user, and the user's seed and public key
+func userCreds(t *testing.T) (creds []byte, seed []byte, pub string) {
+	t.Helper()
+	seed, pub, _ = CreateUserKey(t)
+	_, _, akp := CreateAccountKey(t)
+	token, err := jwt.NewUserClaims(pub).Encode(akp)
+	require.NoError(t, err)
+	creds, err = jwt.FormatUserConfig(token, seed)
+	require.NoError(t, err)
+	return creds, seed, pub
+}
+
+func TestExtractJWT(t *testing.T) {
+	creds, _, pub := userCreds(t)
+	token, err := extractJWT(creds)
+	require.NoError(t, err)
+	uc, err := jwt.DecodeUserClaims(token)
+	require.NoError(t, err)
+	require.Equal(t, pub, uc.Subject)
+
+	_, err = extractJWT([]byte("not a jwt"))
+	require.ErrorIs(t, err, nkeys.ErrNoBlockFound)
+}
+
+func TestExtractSeedOfKind(t *testing.T) {
+	creds, _, pub := userCreds(t)
+	kp, err := extractSeedOfKind(creds, nkeys.PrefixByteUser)
+	require.NoError(t, err)
+	got, err := kp.PublicKey()
+	require.NoError(t, err)
+	require.Equal(t, pub, got)
+
+	aseed, _, _ := CreateAccountKey(t)
+	sseed, _, _ := CreateNkey(t, nkeys.PrefixByteServer)
+	identities := []nkeys.PrefixByte{nkeys.PrefixByteOperator, nkeys.PrefixByteAccount, nkeys.PrefixByteUser}
+
+	kp, err = extractSeedOfKind(aseed, identities...)
+	require.NoError(t, err)
+	require.NotNil(t, kp)
+
+	_, err = extractSeedOfKind(aseed, nkeys.PrefixByteUser)
+	require.ErrorIs(t, err, nkeys.ErrInvalidNkeySeed)
+	require.ErrorContains(t, err, "account")
+
+	_, err = extractSeedOfKind(sseed, identities...)
+	require.ErrorIs(t, err, nkeys.ErrInvalidNkeySeed)
+
+	_, err = extractSeedOfKind([]byte("not a seed"), nkeys.PrefixByteUser)
+	require.ErrorIs(t, err, nkeys.ErrNoBlockFound)
+
+	// shaped like a seed but not one
+	_, err = extractSeedOfKind([]byte("SUAAAAAAAA"), nkeys.PrefixByteUser)
+	require.Error(t, err)
+}

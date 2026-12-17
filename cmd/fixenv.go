@@ -737,7 +737,7 @@ func (p *FixCmd) loadJwt(fp string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("error %#q: %v", fp, err)
 	}
-	tok, err := jwt.ParseDecoratedJWT(d)
+	tok, err := extractJWT(d)
 	if err != nil {
 		return "", err
 	}
@@ -834,31 +834,32 @@ func addNKeyErr(r *store.Report, err error) {
 	r.AddFromError(err)
 }
 
-// isCurveSeed checks if contents hold a curve (xkey) seed and returns its
-// algorithm without invoking any X25519 cryptography (safe under strict FIPS mode).
-func isCurveSeed(contents []byte) (string, nkeys.Alg, bool) {
-	raw := store.ExtractSeedText(string(contents))
-	kind, alg, _, err := nkeys.DecodeSeed([]byte(raw))
-	if err != nil || kind != nkeys.PrefixByteCurve {
-		return "", nkeys.AlgUnknown, false
-	}
-	return raw, alg, true
-}
-
 func (p *FixCmd) LoadNKey(fp string) error {
 	d, err := p.loadFile(fp)
 	if err != nil {
 		return err
 	}
-	var kp nkeys.KeyPair
-	if rawSeed, alg, ok := isCurveSeed(d); ok {
+	seed, err := nkeys.FindBlock(d, nkeys.BlockSeed)
+	if err != nil {
+		return fmt.Errorf("error parsing nkey %#q: %v", fp, err)
+	}
+	// the kind and algorithm are read without building the key, as an x25519
+	// key can't be built under strict fips
+	kind, alg, raw, err := nkeys.DecodeSeed(seed)
+	clear(raw)
+	if err != nil {
+		return fmt.Errorf("error parsing nkey %#q: %v", fp, err)
+	}
+	switch kind {
+	case nkeys.PrefixByteCurve:
 		if alg == nkeys.AlgX25519 && fips.Enforced() {
 			return fmt.Errorf("skipping nkey %#q: %w", fp, errCurveKeySkipped)
 		}
-		kp, err = nkeys.FromSeed([]byte(rawSeed))
-	} else {
-		kp, err = jwt.ParseDecoratedNKey(d)
+	case nkeys.PrefixByteOperator, nkeys.PrefixByteAccount, nkeys.PrefixByteUser:
+	default:
+		return fmt.Errorf("error parsing nkey %#q: %w: unexpected %s seed", fp, nkeys.ErrInvalidNkeySeed, kind)
 	}
+	kp, err := nkeys.FromSeed(seed)
 	if err != nil {
 		return fmt.Errorf("error parsing nkey %#q: %v", fp, err)
 	}

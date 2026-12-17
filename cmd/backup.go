@@ -425,7 +425,7 @@ func collectCreds(st *worldStore, c *worldChecks, recover bool) map[string]creds
 					c.badFiles = append(c.badFiles, badKeyFile{fp, "can't be read"})
 					continue
 				}
-				token, err := jwt.ParseDecoratedJWT(d)
+				token, err := extractJWT(d)
 				var uc *jwt.UserClaims
 				if err == nil {
 					uc, _, err = parseUnverified[*jwt.UserClaims](token)

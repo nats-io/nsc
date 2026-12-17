@@ -364,7 +364,7 @@ func (p *AddImportParams) loadImport() ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("error loading %#q: %v", p.tokenSrc, err)
 	}
-	v, err := jwt.ParseDecoratedJWT(data)
+	v, err := extractJWT(data)
 	if err != nil {
 		return nil, fmt.Errorf("error loading %#q: %v", p.tokenSrc, err)
 	}

@@ -148,7 +148,7 @@ func (p *LoadParams) addOperator() error {
 	if err != nil {
 		return err
 	}
-	opJWT, err := jwt.ParseDecoratedJWT(data)
+	opJWT, err := extractJWT(data)
 	if err != nil {
 		return err
 	}
@@ -218,7 +218,7 @@ func (p *LoadParams) addAccount(ctx ActionCtx) error {
 	if err != nil {
 		return err
 	}
-	accJWT, err := jwt.ParseDecoratedJWT(data)
+	accJWT, err := extractJWT(data)
 	if err != nil {
 		return err
 	}

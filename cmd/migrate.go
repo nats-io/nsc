@@ -284,7 +284,7 @@ func (j *MigrateJob) Load(ctx ActionCtx) {
 	}
 	j.isFileImport = !IsURL(j.url)
 
-	j.accountToken, err = jwt.ParseDecoratedJWT(data)
+	j.accountToken, err = extractJWT(data)
 	if err != nil {
 		j.status = store.ErrorStatus("error parsing JWT: %v", err)
 		return
@@ -354,7 +354,7 @@ func (j *MigrateJob) Run(ctx ActionCtx) {
 	ctx.CurrentCmd().SilenceUsage = true
 	j.operator = ctx.StoreCtx().Operator.Name
 
-	token, err := jwt.ParseDecoratedJWT([]byte(j.accountToken))
+	token, err := extractJWT([]byte(j.accountToken))
 	if err != nil {
 		j.status = store.ErrorStatus("%v", err)
 		return
@@ -499,7 +499,7 @@ func migrateUser(ctx ActionCtx, up string, sources map[string]string) (*jwt.User
 	if err != nil {
 		return nil, "", err
 	}
-	s, err := jwt.ParseDecoratedJWT(d)
+	s, err := extractJWT(d)
 	if err != nil {
 		return nil, "", err
 	}

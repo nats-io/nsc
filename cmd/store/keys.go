@@ -740,36 +740,25 @@ func Write(name string, data []byte) error {
 	return os.WriteFile(name, data, 0600)
 }
 
-// ExtractSeedText returns the seed text from s. It removes the decoration of a
-// seed file if there is one. It does not decode the seed.
+// ExtractSeedText returns the seed in s, a seed or creds file, decorated or
+// not, using nkeys' decorated block parsing. It does not decode the seed, and
+// returns "" if s holds none.
 func ExtractSeedText(s string) string {
-	lines := strings.Split(s, "\n")
-	// tolerate crlf line endings and indentation
-	for i, v := range lines {
-		lines[i] = strings.TrimSpace(v)
+	v, err := nkeys.FindBlock([]byte(s), nkeys.BlockSeed)
+	if err != nil {
+		return ""
 	}
-	start := -1
-	end := -1
-	for i, v := range lines {
-		if strings.HasPrefix(v, "-----BEGIN ") && strings.HasSuffix(v, " SEED-----") {
-			start = i + 1
-			continue
-		}
-		if strings.HasPrefix(v, "------END ") && strings.HasSuffix(v, " SEED------") {
-			end = i
-			break
-		}
-	}
-
-	if start != -1 && end != -1 {
-		lines := lines[start:end]
-		s = strings.Join(lines, "")
-	}
-	return strings.TrimSpace(s)
+	return string(v)
 }
 
+// ExtractSeed returns the key pair for the seed in s, a seed or creds file,
+// decorated or not.
 func ExtractSeed(s string) (nkeys.KeyPair, error) {
-	return nkeys.FromSeed([]byte(ExtractSeedText(s)))
+	v, err := nkeys.FindBlock([]byte(s), nkeys.BlockSeed)
+	if err != nil {
+		return nil, err
+	}
+	return nkeys.FromSeed(v)
 }
 
 func AbbrevHomePaths(fp string) string {

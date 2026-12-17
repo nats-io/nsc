@@ -390,7 +390,7 @@ func (ts *TestStore) GenerateActivation(t *testing.T, srcAccount string, subject
 	flags := []string{"--account", srcAccount, "--target-account", tpub, "--subject", subject}
 	out, err := ExecuteCmd(createGenerateActivationCmd(), flags...)
 	require.NoError(t, err)
-	token, err := jwt.ParseDecoratedJWT([]byte(out.Out))
+	token, err := extractJWT([]byte(out.Out))
 	require.NoError(t, err)
 	return token
 }
@@ -403,7 +403,7 @@ func (ts *TestStore) GenerateActivationWithSigner(t *testing.T, srcAccount strin
 	flags := []string{"--account", srcAccount, "--target-account", tpub, "--subject", subject, "-K", string(seed)}
 	out, err := ExecuteCmd(HoistRootFlags(createGenerateActivationCmd()), flags...)
 	require.NoError(t, err)
-	token, err := jwt.ParseDecoratedJWT([]byte(out.Out))
+	token, err := extractJWT([]byte(out.Out))
 	require.NoError(t, err)
 	return token
 }

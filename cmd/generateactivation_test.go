@@ -136,7 +136,7 @@ func testExternalToken(t *testing.T, ts *TestStore, tokenpath string) *jwt.Activ
 	d, err := os.ReadFile(tokenpath)
 	require.NoError(t, err)
 
-	s, err := jwt.ParseDecoratedJWT(d)
+	s, err := extractJWT(d)
 	require.NoError(t, err)
 
 	ac, err := ts.Store.DecodeActivationClaims(s, "A")
@@ -235,7 +235,7 @@ func Test_GenerateActivationUsingSigningKey(t *testing.T) {
 	d, err := os.ReadFile(outpath)
 	require.NoError(t, err)
 
-	token, err := jwt.ParseDecoratedJWT(d)
+	token, err := extractJWT(d)
 	require.NoError(t, err)
 	actc, err := ts.Store.DecodeActivationClaims(token, "A")
 	require.NoError(t, err)
@@ -266,7 +266,7 @@ func Test_InteractiveGenerateActivationPush(t *testing.T) {
 
 	d, err := Read(tf)
 	require.NoError(t, err)
-	tok, err := jwt.ParseDecoratedJWT(d)
+	tok, err := extractJWT(d)
 	require.NoError(t, err)
 
 	ac, err := ts.Store.DecodeActivationClaims(tok, "A")

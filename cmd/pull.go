@@ -77,7 +77,7 @@ func (j *PullJob) Token(s *store.Store) (string, error) {
 	if len(j.PullStatus.Data) == 0 {
 		return "", errors.New("no data")
 	}
-	token, err := jwt.ParseDecoratedJWT(j.PullStatus.Data)
+	token, err := extractJWT(j.PullStatus.Data)
 	if err != nil {
 		return "", err
 	}

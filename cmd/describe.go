@@ -120,7 +120,7 @@ func (p *BaseDescribe) Init() error {
 }
 
 func (p *BaseDescribe) InitWithStore(s *store.Store) error {
-	token, err := jwt.ParseDecoratedJWT(p.raw)
+	token, err := extractJWT(p.raw)
 	if err != nil {
 		return err
 	}
