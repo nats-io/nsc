@@ -368,6 +368,11 @@ The operator checks the request and reissues its own copy of the account:
 nsc csr process-id-change-request --in <account>-change.jwt [--fingerprint <hex>]
 ```
 
+The owner then updates their store with `nsc pull`, or imports the account JWT
+the operator sends back. See
+[Changing an Account's Identity Key With a Third-Party Operator](account-id-change-notes.md)
+for the whole process and what each side checks.
+
 After this step, the account keeps its ID; the new key is its principal key,
 and the old identity key is a signing key:
 
@@ -629,3 +634,22 @@ nsc validate -A
 `nsc validate -A` reports no issues, `nsc describe` shows ML-DSA keys for the
 operator, every account principal, the signing keys and (after step 6) the
 users, and clients connect with the creds distributed in steps 5 and 6.
+
+### Enforcing post-quantum only
+
+Until step 7, the old Ed25519 keys are still valid signing keys, and a server
+accepts what they signed. An operator that wants to refuse Ed25519 sooner can
+restrict the algorithms nats-server accepts:
+
+```
+allowed_algorithms: ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"]
+```
+
+With this, the server refuses JWTs signed with Ed25519 and users with Ed25519
+keys:
+
+- users that kept an Ed25519 key need step 6 first;
+- account IDs are not affected: an account keeps its ID, and its post-quantum
+  identity key is what is checked;
+- Ed25519 keys still listed as signing keys are inert, since anything they sign
+  is refused, so the server can be restricted before step 7 removes them.
