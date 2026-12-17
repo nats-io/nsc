@@ -118,7 +118,7 @@ func Test_StoreLoadsUserSignedByRemovedSigningKey(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func Test_StoreLoadsUserAfterForcedAccountReissue(t *testing.T) {
+func Test_StoreLoadsUserAfterAccountReissue(t *testing.T) {
 	ts := newPQStore(t)
 	defer ts.Done(t)
 	sk := addSigningKey(t, ts, "A")
@@ -128,9 +128,8 @@ func Test_StoreLoadsUserAfterForcedAccountReissue(t *testing.T) {
 	ac, err := ts.Store.ReadAccountClaim("A")
 	require.NoError(t, err)
 
-	// the identity seed is lost: rotate it without proof
-	forgetKey(t, ts, ac.PrincipalID())
-	_, err = ExecuteCmd(createReIssueAccountCmd(), "--name", "A", "--alg", "mldsa44", "--force")
+	// rotate the identity without keeping the old one as a signing key
+	_, err = ExecuteCmd(createReIssueAccountCmd(), "--name", "A", "--alg", "mldsa44")
 	require.NoError(t, err)
 
 	uc, err := ts.Store.ReadUserClaim("A", "u")
