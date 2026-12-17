@@ -28,7 +28,7 @@ func createDescribeJwtCmd() *cobra.Command {
 		Use:          "jwt",
 		Short:        "Describe a jwt/creds file",
 		Args:         MaxArgs(0),
-		Example:      fmt.Sprintf(`%s describe jwt -f pathorurl`, GetToolName()),
+		Example:      fmt.Sprintf("%s describe jwt -f pathorurl\n%s describe jwt -f A-change.jwt --fingerprint", GetToolName(), GetToolName()),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := RunStoreLessAction(cmd, args, &params); err != nil {
@@ -39,6 +39,7 @@ func createDescribeJwtCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&params.outputFile, "output-file", "o", "--", "output file, '--' is stdout")
 	cmd.Flags().StringVarP(&params.file, "file", "f", "", "a token file or url to a token file")
+	cmd.Flags().BoolVar(&params.fingerprint, "fingerprint", false, "print only the fingerprint of the token: the hex sha-256 of the token, white space trimmed")
 
 	return cmd
 }
@@ -48,7 +49,8 @@ func init() {
 }
 
 type DescribeFile struct {
-	file string
+	file        string
+	fingerprint bool
 	BaseDescribe
 }
 
@@ -73,6 +75,15 @@ func (p *DescribeFile) Load(ctx ActionCtx) error {
 	if err != nil {
 		return err
 	}
+	if p.fingerprint {
+		// any jwt, including ones nsc can't describe
+		token, err := extractJWT(p.raw)
+		if err != nil {
+			return err
+		}
+		p.raw = []byte(token)
+		return nil
+	}
 	return p.InitWithStore(ctx.StoreCtx().Store)
 }
 
@@ -85,5 +96,9 @@ func (p *DescribeFile) PostInteractive(_ ActionCtx) error {
 }
 
 func (p *DescribeFile) Run(ctx ActionCtx) (store.Status, error) {
+	if p.fingerprint {
+		_, err := fmt.Fprintln(ctx.CurrentCmd().OutOrStdout(), jwtFingerprint(string(p.raw)))
+		return nil, err
+	}
 	return p.Describe(ctx)
 }
