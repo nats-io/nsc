@@ -363,7 +363,7 @@ func Test_PQ2AccountRotationImmutableSubAndImportRotation(t *testing.T) {
 	require.NoError(t, err)
 	actData, err := os.ReadFile(actFile)
 	require.NoError(t, err)
-	actTok, err := jwt.ParseDecoratedJWT(actData)
+	actTok, err := extractJWT(actData)
 	require.NoError(t, err)
 	actClaim, err := ts.Store.DecodeActivationClaims(actTok, "A")
 	require.NoError(t, err)

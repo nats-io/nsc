@@ -14,7 +14,6 @@
 package cmd
 
 import (
-	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nsc/v2/cmd/store"
 	"github.com/stretchr/testify/require"
 	"os"
@@ -130,7 +129,7 @@ func TestGenerateConfig_HonorsAccount(t *testing.T) {
 
 	out, err := ExecuteCmd(createGenerateCredsCmd(), []string{"--account", "A"}...)
 	require.NoError(t, err)
-	userToken, err := jwt.ParseDecoratedJWT([]byte(out.Out))
+	userToken, err := extractJWT([]byte(out.Out))
 	require.NoError(t, err)
 
 	uc, err := ts.Store.DecodeUserClaims(userToken, "A")
@@ -139,7 +138,7 @@ func TestGenerateConfig_HonorsAccount(t *testing.T) {
 
 	out, err = ExecuteCmd(createGenerateCredsCmd(), []string{"--account", "B"}...)
 	require.NoError(t, err)
-	userToken, err = jwt.ParseDecoratedJWT([]byte(out.Out))
+	userToken, err = extractJWT([]byte(out.Out))
 	require.NoError(t, err)
 
 	uc, err = ts.Store.DecodeUserClaims(userToken, "B")
@@ -161,7 +160,7 @@ func TestGenerateConfig_InteractiveHonorsAccount(t *testing.T) {
 	inputs := []interface{}{0}
 	stdout, err := ExecuteInteractiveCmd(createGenerateCredsCmd(), inputs)
 	require.NoError(t, err)
-	userToken, err := jwt.ParseDecoratedJWT([]byte(stdout.Out))
+	userToken, err := extractJWT([]byte(stdout.Out))
 	require.NoError(t, err)
 
 	uc, err := ts.Store.DecodeUserClaims(userToken, "A")
