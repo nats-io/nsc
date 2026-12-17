@@ -100,14 +100,16 @@ func redactKeyArg(val string) string {
 
 func resolvePrivateKey(val string, expected nkeys.PrefixByte, ks store.KeyStore) (nkeys.KeyPair, error) {
 	label := redactKeyArg(val)
-	kp, err := store.ResolveKey(val)
-	if err != nil || kp == nil {
-		if store.IsPublicKey(expected, val) || store.IsKeyID(expected, val) {
-			if kkp, kerr := ks.GetKeyPair(val); kerr == nil && kkp != nil {
-				kp = kkp
-				err = nil
-			}
+	var kp nkeys.KeyPair
+	var err error
+	if store.IsPublicKey(expected, val) {
+		// a public key or key id names a seed in the keystore
+		kp, err = ks.GetKeyPair(val)
+		if err == nil && kp == nil {
+			err = errors.New("its seed is not in the keystore")
 		}
+	} else {
+		kp, err = store.ResolveKey(val)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("unable to resolve %s key %s: %w", expected.String(), label, err)

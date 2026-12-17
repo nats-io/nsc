@@ -15,6 +15,8 @@ package cmd
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -682,6 +684,13 @@ func extractJWT(data []byte) (string, error) {
 		return "", err
 	}
 	return string(v), nil
+}
+
+// jwtFingerprint returns the lowercase hex sha-256 of token, surrounding white
+// space trimmed.
+func jwtFingerprint(token string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(token)))
+	return hex.EncodeToString(sum[:])
 }
 
 // extractSeedOfKind returns the key pair for the seed in data, a seed or

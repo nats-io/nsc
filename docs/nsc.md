@@ -26,6 +26,7 @@ nsc [flags]
 * [nsc add](nsc_add.md)	 - Add assets such as operators, accounts, imports/exports, users, mappings
 * [nsc backup](nsc_backup.md)	 - Back up operators, accounts, users and their keys to JSON files
 * [nsc completion](nsc_completion.md)	 - Generate the autocompletion script for the specified shell
+* [nsc csr](nsc_csr.md)	 - Request changes to an account from a third-party operator
 * [nsc delete](nsc_delete.md)	 - Delete assets such as accounts/users, imports/exports, mappings
 * [nsc describe](nsc_describe.md)	 - Describe assets such as operators, accounts, users, and jwt files
 * [nsc edit](nsc_edit.md)	 - Edit assets such as operators, accounts, users, exports, scoped signing keys, and account auth callout configuration
