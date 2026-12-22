@@ -530,9 +530,6 @@ func checkSeed(k worldKey) (nkeys.KeyPair, error) {
 	if id != k.ID {
 		return nil, fmt.Errorf("seed for key %s doesn't match its id (%s)", k.ID, id)
 	}
-	if alg := kp.Algorithm().String(); alg != k.Alg {
-		return nil, fmt.Errorf("key %s is %s, not %s", k.ID, alg, k.Alg)
-	}
 	return kp, nil
 }
 
@@ -562,7 +559,7 @@ func forEachRefs(o *worldOperator, fn func(kind, name string, refs []worldKeyRef
 
 // sameRefs reports whether the references written in the store match the ones derived from the jwt
 func sameRefs(got []worldKeyRef, want []worldKeyRef) bool {
-	key := func(r worldKeyRef) string { return r.Role + " " + r.ID + " " + r.Alg }
+	key := func(r worldKeyRef) string { return r.Role + " " + r.ID }
 	var g, w []string
 	for _, r := range got {
 		g = append(g, key(r))

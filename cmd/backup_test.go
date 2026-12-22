@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -220,6 +221,74 @@ func Test_BackupRestoreRoundTrip(t *testing.T) {
 	}
 }
 
+// addAlgs gives every key in a backup file an "alg", the way backups from
+// nsc v2.16.0 have one, spelled by spell, leaving the rest of the file byte
+// for byte as written
+func addAlgs(t *testing.T, fp string, spell func(nkeys.Alg) string) int {
+	t.Helper()
+	d, err := os.ReadFile(fp)
+	require.NoError(t, err)
+	n := 0
+	re := regexp.MustCompile(`"id": "(\w+)",(\n\s*)("role"|"seed")`)
+	d = re.ReplaceAllFunc(d, func(m []byte) []byte {
+		g := re.FindSubmatch(m)
+		alg := nkeys.Algorithm(string(g[1]))
+		require.NotEqual(t, nkeys.AlgUnknown, alg, string(g[1]))
+		n++
+		return []byte(`"id": "` + string(g[1]) + `",` + string(g[2]) + `"alg": "` + spell(alg) + `",` + string(g[2]) + string(g[3]))
+	})
+	require.NoError(t, os.WriteFile(fp, d, 0600))
+	return n
+}
+
+func Test_RestoreIgnoresAlg(t *testing.T) {
+	// backups from nsc v2.16.0 name each key's algorithm, spelled the way the
+	// nkeys of the day did (ml-dsa-44, xwing-ml-dsa-44); nkeys now spells them
+	// ML-DSA-44 and X-Wing+ML-DSA-44. The key id already says what the key is,
+	// so backups no longer write it and restore ignores it in either spelling
+	spellings := map[string]map[nkeys.Alg]string{
+		"lower": {
+			nkeys.AlgEd25519:      "ed25519",
+			nkeys.AlgMLDSA44:      "ml-dsa-44",
+			nkeys.AlgMLDSA65:      "ml-dsa-65",
+			nkeys.AlgMLDSA87:      "ml-dsa-87",
+			nkeys.AlgX25519:       "x25519",
+			nkeys.AlgXWingMLDSA44: "xwing-ml-dsa-44",
+		},
+		"official": {
+			nkeys.AlgEd25519:      "Ed25519",
+			nkeys.AlgMLDSA44:      "ML-DSA-44",
+			nkeys.AlgMLDSA65:      "ML-DSA-65",
+			nkeys.AlgMLDSA87:      "ML-DSA-87",
+			nkeys.AlgX25519:       "X25519",
+			nkeys.AlgXWingMLDSA44: "X-Wing+ML-DSA-44",
+		},
+	}
+	for name, names := range spellings {
+		t.Run(name, func(t *testing.T) {
+			src := buildFullStore(t, "mldsa44")
+			defer src.Done(t)
+			bk := filepath.Join(t.TempDir(), "bk.json")
+			nscRun(t, "backup", "--output", bk)
+			d, err := os.ReadFile(bk)
+			require.NoError(t, err)
+			require.NotContains(t, string(d), `"alg"`)
+			require.Contains(t, string(d), `"role": "xkey"`, "the backup has an xwing xkey")
+
+			require.NotZero(t, addAlgs(t, bk, func(a nkeys.Alg) string { return names[a] }))
+			d, err = os.ReadFile(bk)
+			require.NoError(t, err)
+			require.Contains(t, string(d), `"alg": "`+names[nkeys.AlgXWingMLDSA44]+`"`)
+
+			dst := NewEmptyStore(t)
+			defer dst.Done(t)
+			nscRun(t, "restore", bk)
+			requireSameStore(t, src, dst)
+			nscRun(t, "validate", "--all-accounts")
+		})
+	}
+}
+
 func Test_BackupFormat(t *testing.T) {
 	ts := buildFullStore(t, "mldsa44")
 	defer ts.Done(t)
@@ -251,7 +320,6 @@ func Test_BackupFormat(t *testing.T) {
 		require.NotZero(t, a.Iat)
 		require.NotEmpty(t, a.Iss)
 		for _, r := range a.Keys {
-			require.Equal(t, keyAlg(r.ID), r.Alg)
 			require.Empty(t, r.Availability)
 		}
 	}
@@ -267,7 +335,7 @@ func Test_BackupFormat(t *testing.T) {
 		switch {
 		case r.Role == roleIdentity:
 			require.NotEqual(t, b.ID, r.ID)
-			require.Equal(t, "ml-dsa-44", r.Alg)
+			require.Equal(t, nkeys.AlgMLDSA44, nkeys.Algorithm(r.ID))
 			require.False(t, r.Subject)
 		case r.ID == b.ID:
 			require.True(t, r.Subject)

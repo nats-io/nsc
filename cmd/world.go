@@ -146,7 +146,6 @@ type worldUser struct {
 
 type worldKeyRef struct {
 	ID               string `json:"id"`
-	Alg              string `json:"alg"`
 	Role             string `json:"role"`
 	Subject          bool   `json:"subject,omitempty"`
 	PreviousIdentity bool   `json:"previous_identity,omitempty"`
@@ -170,7 +169,7 @@ func newWorldKey(id string, kp nkeys.KeyPair) (*worldKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &worldKey{ID: id, Alg: kp.Algorithm().String(), Seed: string(seed)}, nil
+	return &worldKey{ID: id, Seed: string(seed)}, nil
 }
 
 // all is every seed in the section, referenced or not
@@ -180,7 +179,6 @@ func (k *worldKeys) all() []worldKey {
 
 type worldKey struct {
 	ID        string   `json:"id"`
-	Alg       string   `json:"alg"`
 	Seed      string   `json:"seed"`
 	Operators []string `json:"operators,omitempty"`
 }
@@ -201,10 +199,6 @@ func parseUnverified[T jwt.Claims](token string) (T, *jwt.UnverifiedToken, error
 	return c, ut, nil
 }
 
-func keyAlg(key string) string {
-	return nkeys.Algorithm(key).String()
-}
-
 func claimInfo(name string, c *jwt.ClaimsData) worldClaimInfo {
 	return worldClaimInfo{Name: name, ID: c.Subject, Iss: c.Issuer, Iat: c.IssuedAt, Exp: c.Expires, Jti: c.ID}
 }
@@ -219,7 +213,7 @@ func identityKey(subject string, publicKey string) string {
 }
 
 func newKeyRef(key string, role string) worldKeyRef {
-	return worldKeyRef{ID: store.CanonicalKeyID(key), Alg: keyAlg(key), Role: role}
+	return worldKeyRef{ID: store.CanonicalKeyID(key), Role: role}
 }
 
 // operatorKeyRefs derives the key references of an operator from its claims
