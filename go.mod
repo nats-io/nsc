@@ -8,9 +8,9 @@ require (
 	github.com/dustin/go-humanize v1.1.0
 	github.com/mitchellh/go-homedir v1.1.0
 	github.com/nats-io/cliprompts/v2 v2.0.0
-	github.com/nats-io/jwt/v2 v2.9.2-0.20261221213456-78e0347bccfa
+	github.com/nats-io/jwt/v2 v2.10.0-0
 	github.com/nats-io/nats.go v1.56.0
-	github.com/nats-io/nkeys v0.5.2-0.20261216205001-86dd2f20595f
+	github.com/nats-io/nkeys v1.0.0-0
 	github.com/nats-io/nuid v1.0.1
 	github.com/rhysd/go-github-selfupdate v1.2.3
 	github.com/spf13/cobra v1.10.2

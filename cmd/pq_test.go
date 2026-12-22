@@ -317,7 +317,7 @@ func Test_PQ2AccountRotationImmutableSubAndImportRotation(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, descAcc.Out, origSub)
 	require.Contains(t, descAcc.Out, p1ID)
-	require.Contains(t, descAcc.Out, "ml-dsa-44")
+	require.Contains(t, descAcc.Out, nkeys.AlgMLDSA44.String())
 
 	descRot, err := ExecuteCmd(createDescribeJwtCmd(), "-f", rot1File)
 	require.NoError(t, err)
