@@ -63,8 +63,8 @@ github.com/mitchellh/go-wordwrap v1.0.1 h1:TLuKupo69TCn6TQSyGxwI1EblZZEsQ0vMlAFQ
 github.com/mitchellh/go-wordwrap v1.0.1/go.mod h1:R62XHJLzvMFRBbcrT7m7WgmE1eOyTSsCt+hzestvNj0=
 github.com/nats-io/cliprompts/v2 v2.0.0 h1:VF/H4h1gNbMTlZAQKvXal6XKIEJR9LWLOfCbOxYSNZs=
 github.com/nats-io/cliprompts/v2 v2.0.0/go.mod h1:VShjOrI+i3j0OEP9V7IuqfuEI1ysO/TfNfEX2azbNZg=
-github.com/nats-io/jwt/v2 v2.9.2-0.20261216220420-db9dfbd1df8e h1:A1zK61JLpNW0XZkC+zXgEdXchRY+0Garg9G1MYenlp4=
-github.com/nats-io/jwt/v2 v2.9.2-0.20261216220420-db9dfbd1df8e/go.mod h1:WYvkDe8GziRZPlEvjz/4j0tpU2b4LNNOutlhz4IWP+4=
+github.com/nats-io/jwt/v2 v2.9.2-0.20261221213456-78e0347bccfa h1:ccQ8RzynPFXqEehHaggD08dKEHhGecHaXDYJn7t/I2E=
+github.com/nats-io/jwt/v2 v2.9.2-0.20261221213456-78e0347bccfa/go.mod h1:WYvkDe8GziRZPlEvjz/4j0tpU2b4LNNOutlhz4IWP+4=
 github.com/nats-io/nats.go v1.56.0 h1:z1p2yNGsIEoz1j6QhRMmZi4WEiaPBXBeg6qMIM27wzY=
 github.com/nats-io/nats.go v1.56.0/go.mod h1:y+DZoD1oBOYfZTU681eTUiUjI0vbqYGixNVFHcjHJ0k=
 github.com/nats-io/nkeys v0.5.2-0.20261216205001-86dd2f20595f h1:DG7cBNohSy1tasfhjb+gR64Q5hB9yuibL1VzpH42Pdw=
