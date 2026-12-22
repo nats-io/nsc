@@ -309,7 +309,7 @@ func (p *ReIssueAccountParams) resolveNewKey(ks store.KeyStore) error {
 	if !alg.IsPostQuantum() {
 		return fmt.Errorf("--alg must specify a post-quantum algorithm (mldsa44, mldsa65, or mldsa87), got %q", p.algStr)
 	}
-	p.newAccKP, err = nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, alg)
+	p.newAccKP, err = nkeys.CreatePair(nkeys.PrefixByteAccount, alg)
 	if err != nil {
 		return err
 	}

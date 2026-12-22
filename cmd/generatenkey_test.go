@@ -77,7 +77,7 @@ func Test_GenerateNKeyAndStore(t *testing.T) {
 	ts := NewTestStore(t, "X")
 	defer ts.Done(t)
 
-	kp, err := nkeys.CreateOperator()
+	kp, err := nkeys.CreateOperator(nkeys.AlgEd25519)
 	require.NoError(t, err)
 	_, err = ts.KeyStore.Store(kp)
 	require.NoError(t, err)

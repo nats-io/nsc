@@ -838,7 +838,7 @@ func addNKeyErr(r *store.Report, err error) {
 // algorithm without invoking any X25519 cryptography (safe under strict FIPS mode).
 func isCurveSeed(contents []byte) (string, nkeys.Alg, bool) {
 	raw := store.ExtractSeedText(string(contents))
-	kind, alg, _, err := nkeys.DecodeSeedWithAlg([]byte(raw))
+	kind, alg, _, err := nkeys.DecodeSeed([]byte(raw))
 	if err != nil || kind != nkeys.PrefixByteCurve {
 		return "", nkeys.AlgUnknown, false
 	}

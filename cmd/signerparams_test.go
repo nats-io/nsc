@@ -223,9 +223,9 @@ func Test_SignerParamsSeed(t *testing.T) {
 }
 
 func Test_SetSignerRejectedLeavesSignerUnset(t *testing.T) {
-	akp, err := nkeys.CreateAccount()
+	akp, err := nkeys.CreateAccount(nkeys.AlgEd25519)
 	require.NoError(t, err)
-	okp, err := nkeys.CreateOperator()
+	okp, err := nkeys.CreateOperator(nkeys.AlgEd25519)
 	require.NoError(t, err)
 
 	// only operator keys can sign: an account key is rejected and not kept

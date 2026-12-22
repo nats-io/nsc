@@ -359,7 +359,7 @@ func Test_EditUserWithSigningKeyOnly(t *testing.T) {
 	defer ts.Done(t)
 
 	// create a signing key
-	kp, err := nkeys.CreateAccount()
+	kp, err := nkeys.CreateAccount(nkeys.AlgEd25519)
 	require.NoError(t, err)
 	_, err = ts.KeyStore.Store(kp)
 	require.NoError(t, err)
@@ -395,7 +395,7 @@ func Test_EditUserWithSigningKeyInteractive(t *testing.T) {
 	defer ts.Done(t)
 
 	// create a signing key
-	kp, err := nkeys.CreateAccount()
+	kp, err := nkeys.CreateAccount(nkeys.AlgEd25519)
 	require.NoError(t, err)
 	_, err = ts.KeyStore.Store(kp)
 	require.NoError(t, err)
@@ -434,7 +434,7 @@ func Test_EditUserSk(t *testing.T) {
 	defer ts.Done(t)
 	ts.AddAccount(t, "A")
 
-	sk, err := nkeys.CreateAccount()
+	sk, err := nkeys.CreateAccount(nkeys.AlgEd25519)
 	require.NoError(t, err)
 	_, err = ts.KeyStore.Store(sk)
 	require.NoError(t, err)

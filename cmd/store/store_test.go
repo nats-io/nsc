@@ -86,7 +86,7 @@ func TestUnsupportedKeyType(t *testing.T) {
 	fp := filepath.Join(p, "test")
 	require.NoError(t, os.WriteFile(fp, []byte("hello"), 0666))
 
-	kp, err := nkeys.CreateServer()
+	kp, err := nkeys.CreateServer(nkeys.AlgEd25519)
 	require.NoError(t, err)
 
 	_, err = CreateStore("foo", p, &NamedKey{Name: "foo", KP: kp})

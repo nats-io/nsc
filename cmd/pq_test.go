@@ -317,7 +317,7 @@ func Test_PQ2AccountRotationImmutableSubAndImportRotation(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, descAcc.Out, origSub)
 	require.Contains(t, descAcc.Out, p1ID)
-	require.Contains(t, descAcc.Out, "ml-dsa-44")
+	require.Contains(t, descAcc.Out, nkeys.AlgMLDSA44.String())
 
 	descRot, err := ExecuteCmd(createDescribeJwtCmd(), "-f", rot1File)
 	require.NoError(t, err)
@@ -354,7 +354,7 @@ func Test_PQ2AccountRotationImmutableSubAndImportRotation(t *testing.T) {
 	require.Equal(t, origSub, uPQ.IssuerAccount)
 
 	// Generate activation signed by P1 auto-sets IssuerAccount = origSub.
-	targetKP, err := nkeys.CreateAccount()
+	targetKP, err := nkeys.CreateAccount(nkeys.AlgEd25519)
 	require.NoError(t, err)
 	targetID, err := targetKP.ID()
 	require.NoError(t, err)
@@ -417,7 +417,7 @@ func Test_PQ2AccountRotationImmutableSubAndImportRotation(t *testing.T) {
 	require.NoError(t, err)
 	p1KP, err := ts.KeyStore.GetKeyPair(p1ID)
 	require.NoError(t, err)
-	p2KP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA65)
+	p2KP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA65)
 	require.NoError(t, err)
 	p2ID, err := p2KP.ID()
 	require.NoError(t, err)
@@ -614,7 +614,7 @@ func Test_PQ2AuditRegressions(t *testing.T) {
 		require.Error(t, err)
 
 		// Regression (Jeff P1 #2 / Vadim P1 #2): attacker decoupled-principal draft MUST be rejected EVEN WITH --force!
-		attackerKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+		attackerKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 		require.NoError(t, err)
 		attackerPub, _ := attackerKP.PublicKey()
 		atkAC := jwt.NewAccountClaims(origSub)
@@ -732,7 +732,7 @@ func Test_PQ2AuditRegressions(t *testing.T) {
 		require.Contains(t, promOut.Err+promOut.Out, "already registered as a subordinate signing key")
 
 		// Regression (Jeff P1 #10): seed redaction when wrong key type is supplied to --old-key!
-		accKP, err := nkeys.CreateAccount()
+		accKP, err := nkeys.CreateAccount(nkeys.AlgEd25519)
 		require.NoError(t, err)
 		accSeed, err := accKP.Seed()
 		require.NoError(t, err)
@@ -744,7 +744,7 @@ func Test_PQ2AuditRegressions(t *testing.T) {
 		// MUST re-sign accounts with an operator signing key, NOT the incoming root key!
 		_, err = ExecuteCmd(CreateAddAccountCmd(), "--name", "STRICTACC")
 		require.NoError(t, err)
-		newRootKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+		newRootKP, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
 		require.NoError(t, err)
 		newRootSeed, err := newRootKP.Seed()
 		require.NoError(t, err)
@@ -829,7 +829,7 @@ func Test_PQ2PerAccountStrictSigningKeys(t *testing.T) {
 	require.Contains(t, err.Error(), "requires users to be signed with a signing key")
 
 	// Generate activation also rejects principal key (-K) and scoped signing keys!
-	targetKP, err := nkeys.CreateAccount()
+	targetKP, err := nkeys.CreateAccount(nkeys.AlgEd25519)
 	require.NoError(t, err)
 	targetID, _ := targetKP.ID()
 
@@ -885,7 +885,7 @@ func Test_PQ2PerAccountStrictSigningKeys(t *testing.T) {
 	// Write a raw user JWT signed directly by the rotated principal key to verify `nsc validate` catches it.
 	pKP, err := ts.KeyStore.GetKeyPair(acAfter.PrincipalID())
 	require.NoError(t, err)
-	badUKP, err := nkeys.CreateUser()
+	badUKP, err := nkeys.CreateUser(nkeys.AlgEd25519)
 	require.NoError(t, err)
 	badUPub, _ := badUKP.PublicKey()
 	badUC := jwt.NewUserClaims(badUPub)
@@ -1015,7 +1015,7 @@ func Test_PQ2ValidateFileAndAlgorithms(t *testing.T) {
 
 	a1RootKP, err := ts.KeyStore.GetKeyPair(a1Claim.Subject)
 	require.NoError(t, err)
-	badUKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	badUKP, err := nkeys.CreatePair(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
 	require.NoError(t, err)
 	badUPub, _ := badUKP.PublicKey()
 	badUC := jwt.NewUserClaims(badUPub)
@@ -1078,7 +1078,7 @@ func Test_PQ2ReissueOperatorAndAccountEdgeCases(t *testing.T) {
 	require.NoError(t, err)
 	op0Seed, err := ts.KeyStore.GetSeed(op0.Subject)
 	require.NoError(t, err)
-	wrongOpKP, err := nkeys.CreateOperator()
+	wrongOpKP, err := nkeys.CreateOperator(nkeys.AlgEd25519)
 	require.NoError(t, err)
 	wrongOpSeed, _ := wrongOpKP.Seed()
 
@@ -1104,7 +1104,7 @@ func Test_PQ2ReissueOperatorAndAccountEdgeCases(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, out.Out+out.Err+err.Error(), "subordinate signing key")
 
-	accKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
+	accKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	require.NoError(t, err)
 	accSeed, _ := accKP.Seed()
 	reCmd3 := createReIssueOperatorCmd()
@@ -1119,7 +1119,7 @@ func Test_PQ2ReissueOperatorAndAccountEdgeCases(t *testing.T) {
 	require.Error(t, err)
 
 	// Reissue operator using explicit --old-key seed and --convert-to-signing-key=false (re-signs accounts!).
-	newOpKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	newOpKP, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
 	require.NoError(t, err)
 	newOpSeed, _ := newOpKP.Seed()
 	reCmd5 := createReIssueOperatorCmd()
@@ -1148,7 +1148,7 @@ func Test_PQ2ReissueOperatorAndAccountEdgeCases(t *testing.T) {
 	require.Contains(t, err.Error(), "must be post-quantum")
 
 	// Add a PQ account signing key and try to promote it as --new-key.
-	acSKKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	acSKKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	require.NoError(t, err)
 	acSKPub, _ := acSKKP.PublicKey()
 	acSKSeedBytes, _ := acSKKP.Seed()
@@ -1165,7 +1165,7 @@ func Test_PQ2ReissueOperatorAndAccountEdgeCases(t *testing.T) {
 	// Rotate account with explicit --old-key, --new-key, and --convert-to-signing-key=false (triggers stranded-user warning).
 	aOldSeed, err := ts.KeyStore.GetSeed(acA.PrincipalID())
 	require.NoError(t, err)
-	aNewKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA65)
+	aNewKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA65)
 	require.NoError(t, err)
 	aNewSeed, _ := aNewKP.Seed()
 	rotAccOut, err := ExecuteCmd(createReIssueAccountCmd(), "--name", "A", "--old-key", aOldSeed, "--new-key", string(aNewSeed), "--convert-to-signing-key=false")
@@ -1194,10 +1194,10 @@ func Test_PQ2ImportAccountPullAndNKeyBuilderEdgeCases(t *testing.T) {
 	// 1. import account edge cases: operator rotation JWT rejected, unknown account subject rejected,
 	//    --issuer-key errors, name collision with different subject.
 	// Foreign PQ operator account import with --issuer-key validation paths.
-	fOpKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	fOpKP, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
 	require.NoError(t, err)
 	fOpPub, _ := fOpKP.PublicKey()
-	fAccKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	fAccKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	require.NoError(t, err)
 	fAccPub, _ := fAccKP.PublicKey()
 	fAC := jwt.NewAccountClaims(fAccPub)
@@ -1259,7 +1259,7 @@ func Test_PQ2ImportAccountPullAndNKeyBuilderEdgeCases(t *testing.T) {
 	require.NoError(t, err)
 	opKP, err := ts.KeyStore.GetKeyPair(opClaim.Subject)
 	require.NoError(t, err)
-	opNextKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	opNextKP, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
 	require.NoError(t, err)
 	opNextPub, _ := opNextKP.PublicKey()
 	opNext := jwt.NewOperatorClaims(opNextPub)
@@ -1312,7 +1312,7 @@ func Test_PQ2ImportAccountPullAndNKeyBuilderEdgeCases(t *testing.T) {
 	require.NoError(t, err)
 	aRootKP, err := ts.KeyStore.GetKeyPair(acA.PrincipalID())
 	require.NoError(t, err)
-	uRootKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	uRootKP, err := nkeys.CreatePair(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
 	require.NoError(t, err)
 	uRootPub, _ := uRootKP.PublicKey()
 	uRootC := jwt.NewUserClaims(uRootPub)
@@ -1329,7 +1329,7 @@ func Test_PQ2ImportAccountPullAndNKeyBuilderEdgeCases(t *testing.T) {
 	require.NotContains(t, genOut.Out, "u_root")
 
 	// 4. Describe account with verified local PQ activation, unverified foreign PQ activation, and invalid token.
-	extAccKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	extAccKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	require.NoError(t, err)
 	extAccID, _ := extAccKP.ID()
 	extAct := jwt.NewActivationClaims(acB.Subject)
@@ -1364,7 +1364,7 @@ func Test_PQ2ImportAccountPullAndNKeyBuilderEdgeCases(t *testing.T) {
 	require.Contains(t, descB.Out, "error decoding")
 
 	// 5. Migrate a foreign PQ account with --issuer-key (plus missing/invalid --issuer-key error paths).
-	fMigAccKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	fMigAccKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	require.NoError(t, err)
 	_, err = ts.KeyStore.Store(fMigAccKP)
 	require.NoError(t, err)
@@ -1445,7 +1445,7 @@ func Test_PQ2ReissueStrictJetStreamTiersAndFixHelpers(t *testing.T) {
 	require.Contains(t, aliasOut.Out+aliasOut.Err, "cannot overwrite the store's operator JWT file")
 
 	// Reissue operator writing rotation JWT to stdout (-o --) using a seed file via -K.
-	nextOpKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA65)
+	nextOpKP, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA65)
 	require.NoError(t, err)
 	nextOpSeed, _ := nextOpKP.Seed()
 	seedFile := filepath.Join(ts.Dir, "next_op.nk")
@@ -1457,7 +1457,7 @@ func Test_PQ2ReissueStrictJetStreamTiersAndFixHelpers(t *testing.T) {
 	require.Contains(t, stdOut.Out, "eyJ")
 
 	// Reissue strict operator with --convert-to-signing-key=false (uses existing PQ signing key).
-	nextOpKP2, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA87)
+	nextOpKP2, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA87)
 	require.NoError(t, err)
 	_, err = ts.KeyStore.Store(nextOpKP2)
 	require.NoError(t, err)
@@ -1574,7 +1574,7 @@ func Test_PQ2ReissueStrictJetStreamTiersAndFixHelpers(t *testing.T) {
 	require.Contains(t, outDup.Out+outDup.Err, "refusing duplicate display name")
 
 	// Account-signed draft trying to change principal key -> rejected even with --force.
-	newPKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA65)
+	newPKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA65)
 	require.NoError(t, err)
 	newPPub, _ := newPKP.PublicKey()
 	changePAC := *accCur
@@ -1588,7 +1588,7 @@ func Test_PQ2ReissueStrictJetStreamTiersAndFixHelpers(t *testing.T) {
 	require.Contains(t, outChangeP.Out+outChangeP.Err, "must be signed by the operator")
 
 	// Brand-new account with decoupled principal key (not self-signed) -> rejected.
-	origBrandKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
+	origBrandKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	require.NoError(t, err)
 	origBrandPub, _ := origBrandKP.PublicKey()
 	decBrandAC := jwt.NewAccountClaims(origBrandPub)
@@ -1625,7 +1625,7 @@ func Test_PQ2ReissueStrictJetStreamTiersAndFixHelpers(t *testing.T) {
 	require.Contains(t, err.Error(), "not found in keystore")
 
 	// Exercise `nsc validate` unverified PQ account + unverified PQ operator paths (validate.go).
-	forOpKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	forOpKP, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
 	require.NoError(t, err)
 	forAccTok, err := accCur.Encode(forOpKP)
 	require.NoError(t, err)
@@ -2003,10 +2003,10 @@ func Test_PQ2AccountRotationRequest(t *testing.T) {
 }
 
 func Test_PQ2RotationRequestVerify(t *testing.T) {
-	okp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	okp, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
 	require.NoError(t, err)
 	newKey := func(t *testing.T, alg nkeys.Alg) (nkeys.KeyPair, string) {
-		kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, alg)
+		kp, err := nkeys.CreatePair(nkeys.PrefixByteAccount, alg)
 		require.NoError(t, err)
 		pub, err := kp.PublicKey()
 		require.NoError(t, err)

@@ -180,7 +180,7 @@ func Test_InitWellKnownV1Operator(t *testing.T) {
 	ts := NewTestStore(t, "X")
 	defer ts.Done(t)
 
-	okp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
+	okp, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
 	require.NoError(t, err)
 	// run a jwt account server
 	as, _ := RunTestAccountServerWithOperatorKP(t, okp, TasOpts{Vers: 1})

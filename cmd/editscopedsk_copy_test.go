@@ -347,7 +347,7 @@ func Test_KeysByRoleOrder(t *testing.T) {
 	for i := 0; i < 4; i++ {
 		_, pk, _ := CreateAccountKey(t)
 		eds = append(eds, pk)
-		kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+		kp, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 		require.NoError(t, err)
 		pub, err := kp.PublicKey()
 		require.NoError(t, err)
