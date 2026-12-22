@@ -16,6 +16,7 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"strings"
 
@@ -121,26 +122,38 @@ func (p *ReIssueAccountParams) PostInteractive(_ ActionCtx) error {
 	return nil
 }
 
-func (p *ReIssueAccountParams) Validate(ctx ActionCtx) error {
+func (p *ReIssueAccountParams) Validate(ctx ActionCtx) (err error) {
 	s := ctx.StoreCtx().Store
 	ks := ctx.StoreCtx().KeyStore
+	// Run wipes the keys; when Validate fails, Run doesn't
+	defer func() {
+		if err != nil {
+			wipeKeys(p.oldAccKP, p.newAccKP)
+		}
+	}()
 
 	if s.IsManaged() {
 		return fmt.Errorf("a managed store does not hold the operator key: ask the operator to change the identity of account %q with `nsc csr create-id-change-request -a %s`", p.claim.Name, p.claim.Name)
 	}
-
-	if !nkeys.Algorithm(p.op.Subject).IsPostQuantum() {
-		return fmt.Errorf("account principal rotation requires a post-quantum operator; run `nsc reissue operator --alg mldsa44 --convert-to-signing-key` first")
+	if err := requirePQOperator(p.op); err != nil {
+		return err
 	}
-
 	if p.convertToSigningKey && (p.op.StrictSigningKeyUsage || p.claim.StrictSigningKeyUsage) {
 		return errors.New("--convert-to-signing-key is not allowed when strict signing key usage is enabled")
+	}
+	if p.outputFile != "" && !IsStdOut(p.outputFile) {
+		if expOut, err := Expand(p.outputFile); err == nil {
+			storeAccPath := s.Resolve(store.Accounts, p.claim.Name, store.JwtName(p.claim.Name))
+			if filepath.Clean(expOut) == filepath.Clean(storeAccPath) {
+				return fmt.Errorf("--output-file %q cannot overwrite the store's account JWT file", p.outputFile)
+			}
+		}
 	}
 
 	// resolve the operator signer. when -K is omitted, prefer an authorized
 	// post-quantum operator key so accounts still signed by a retained
 	// classical O_old automatically upgrade to a PQ operator signer.
-	if err := p.resolvePQOperatorSigner(ctx); err != nil {
+	if err := resolvePQOperatorSigner(ctx, &p.SignerParams, p.claim.Issuer); err != nil {
 		return err
 	}
 
@@ -150,14 +163,15 @@ func (p *ReIssueAccountParams) Validate(ctx ActionCtx) error {
 	}
 
 	// the outgoing account principal private key authorizes the rotation
-	if err := p.resolveOldKey(ks, oldPrincipalID); err != nil {
+	if p.oldAccKP, err = resolveCurrentAccountKey(ks, p.claim, "--old-key", p.oldKeyPath); err != nil {
 		return err
 	}
-	if err := p.resolveNewKey(ks); err != nil {
-		return err
+	defaultAlg := nkeys.AlgMLDSA44
+	if curAlg := nkeys.Algorithm(p.claim.PrincipalPublicKey()); curAlg.IsPostQuantum() {
+		defaultAlg = curAlg
 	}
-	if !p.newAccKP.Algorithm().IsPostQuantum() {
-		return fmt.Errorf("incoming account principal key must be post-quantum (got %s)", p.newAccKP.Algorithm().String())
+	if p.newAccKP, p.newKeyGen, err = resolveNewAccountKey(ks, "--new-key", p.newKeyPath, p.algStr, defaultAlg); err != nil {
+		return err
 	}
 
 	newID, err := p.newAccKP.ID()
@@ -174,88 +188,149 @@ func (p *ReIssueAccountParams) Validate(ctx ActionCtx) error {
 	return nil
 }
 
-// resolvePQOperatorSigner resolves a post-quantum operator key that may sign
-// the account.
-func (p *ReIssueAccountParams) resolvePQOperatorSigner(ctx ActionCtx) error {
+// requirePQOperator refuses an operator that is not post-quantum: only one can
+// sign an account whose identity changes to a post-quantum key.
+func requirePQOperator(op *jwt.OperatorClaims) error {
+	if !nkeys.Algorithm(op.Subject).IsPostQuantum() {
+		return errors.New("account principal rotation requires a post-quantum operator; run `nsc reissue operator --alg mldsa44 --convert-to-signing-key` first")
+	}
+	return nil
+}
+
+// resolvePQOperatorSigner resolves into sp a post-quantum operator key that
+// may sign an account. issuer is the key that signed the account, preferred
+// when it qualifies.
+func resolvePQOperatorSigner(ctx ActionCtx, sp *SignerParams, issuer string) error {
 	signers, err := GetOperatorSigners(ctx)
 	if err != nil {
 		return err
 	}
-	p.SignerParams.SetRequirePostQuantum(true)
-	if err := p.SignerParams.ResolveWithPriority(ctx, p.claim.Issuer); err != nil {
+	sp.SetRequirePostQuantum(true)
+	if err := sp.ResolveWithPriority(ctx, issuer); err != nil {
 		return err
 	}
-	ok, err := ValidSigner(p.signerKP, signers)
+	ok, err := ValidSigner(sp.signerKP, signers)
 	if err != nil {
 		return err
 	}
 	if !ok {
 		return errors.New("invalid operator signer")
 	}
-	if !p.signerKP.Algorithm().IsPostQuantum() {
-		return fmt.Errorf("operator signing key must be post-quantum to sign rotated account (got %s)", p.signerKP.Algorithm().String())
+	if !sp.signerKP.Algorithm().IsPostQuantum() {
+		return fmt.Errorf("operator signing key must be post-quantum to sign rotated account (got %s)", sp.signerKP.Algorithm().String())
 	}
 	return nil
 }
 
-func (p *ReIssueAccountParams) resolveOldKey(ks store.KeyStore, oldPrincipalID string) error {
-	var err error
-	if p.oldKeyPath != "" {
-		p.oldAccKP, err = resolvePrivateKey(p.oldKeyPath, nkeys.PrefixByteAccount, ks)
-		if err != nil {
-			return fmt.Errorf("invalid --old-key: %w", err)
+// resolveCurrentAccountKey returns the seed of the current identity key of
+// account ac: from val, given with flag, or when val is empty from the keystore.
+func resolveCurrentAccountKey(ks store.KeyStore, ac *jwt.AccountClaims, flag, val string) (nkeys.KeyPair, error) {
+	id := ac.PrincipalID()
+	if val == "" {
+		// GetKeyPair checks that the seed is the key of id
+		kp, err := ks.GetKeyPair(id)
+		if err != nil || kp == nil {
+			return nil, fmt.Errorf("the seed of the current identity key %q of account %q is not in the keystore; pass it with %s", id, ac.Name, flag)
 		}
-	} else {
-		p.oldAccKP, err = ks.GetKeyPair(oldPrincipalID)
-		if err != nil || p.oldAccKP == nil {
-			return fmt.Errorf("outgoing account principal private key %q not found in keystore; pass --old-key", oldPrincipalID)
-		}
-		if _, serr := p.oldAccKP.Seed(); serr != nil {
-			return fmt.Errorf("outgoing account principal key %q does not contain a private seed; pass --old-key", oldPrincipalID)
-		}
+		return kp, nil
 	}
-	if !store.Match(oldPrincipalID, p.oldAccKP) {
-		oid, _ := p.oldAccKP.ID()
-		return fmt.Errorf("outgoing account key %q does not match active principal key %q", oid, oldPrincipalID)
+	kp, err := resolvePrivateKey(val, nkeys.PrefixByteAccount, ks)
+	if err != nil {
+		return nil, fmt.Errorf("invalid %s: %w", flag, err)
 	}
-	return nil
+	if !store.Match(id, kp) {
+		kid, _ := kp.ID()
+		kp.Wipe()
+		return nil, fmt.Errorf("%s key %q is not the current identity key %q of account %q", flag, kid, id, ac.Name)
+	}
+	return kp, nil
 }
 
-// resolveNewKey resolves or generates the incoming post-quantum account principal key.
-func (p *ReIssueAccountParams) resolveNewKey(ks store.KeyStore) error {
-	var err error
-	if p.newKeyPath != "" {
-		p.newAccKP, err = resolvePrivateKey(p.newKeyPath, nkeys.PrefixByteAccount, ks)
+// resolveNewAccountKey returns a new post-quantum account key: the seed val,
+// given with flag, or when val is empty a key generated with the algorithm
+// algStr (defaultAlg when empty). generated reports which.
+func resolveNewAccountKey(ks store.KeyStore, flag, val, algStr string, defaultAlg nkeys.Alg) (kp nkeys.KeyPair, generated bool, err error) {
+	if val == "" {
+		alg, err := parseSigningAlg(algStr, defaultAlg)
 		if err != nil {
-			return fmt.Errorf("invalid --new-key: %w", err)
+			return nil, false, err
 		}
-		return nil
+		if !alg.IsPostQuantum() {
+			return nil, false, fmt.Errorf("--alg must be a post-quantum algorithm (mldsa44, mldsa65, or mldsa87), got %q", algStr)
+		}
+		kp, err = nkeys.CreatePair(nkeys.PrefixByteAccount, alg)
+		return kp, err == nil, err
 	}
-	defaultAlg := nkeys.AlgMLDSA44
-	if curAlg := nkeys.Algorithm(p.claim.PrincipalPublicKey()); curAlg.IsPostQuantum() {
-		defaultAlg = curAlg
-	}
-	alg, err := parseSigningAlg(p.algStr, defaultAlg)
+	kp, err = resolvePrivateKey(val, nkeys.PrefixByteAccount, ks)
 	if err != nil {
-		return err
+		return nil, false, fmt.Errorf("invalid %s: %w", flag, err)
 	}
-	if !alg.IsPostQuantum() {
-		return fmt.Errorf("--alg must specify a post-quantum algorithm (mldsa44, mldsa65, or mldsa87), got %q", p.algStr)
+	if !kp.Algorithm().IsPostQuantum() {
+		kp.Wipe()
+		return nil, false, fmt.Errorf("%s must be a post-quantum key (got %s)", flag, kp.Algorithm().String())
 	}
-	p.newAccKP, err = nkeys.CreatePair(nkeys.PrefixByteAccount, alg)
+	return kp, false, nil
+}
+
+// wipeKeys wipes the keys that are set.
+func wipeKeys(kps ...nkeys.KeyPair) {
+	for _, kp := range kps {
+		if kp != nil {
+			kp.Wipe()
+		}
+	}
+}
+
+// rotateAccountPrincipal returns a copy of ac with the principal key newPub,
+// the old principal key kept as a signing key when keepOld, and addSKs added
+// as signing keys. ac is not changed.
+func rotateAccountPrincipal(ac *jwt.AccountClaims, newPub string, keepOld bool, addSKs ...string) (*jwt.AccountClaims, error) {
+	next := *ac
+	next.SigningKeys = maps.Clone(ac.SigningKeys)
+	if next.SigningKeys == nil {
+		next.SigningKeys = jwt.SigningKeys{}
+	}
+	oldPub := ac.PrincipalPublicKey()
+	if err := next.SetPrincipal(newPub); err != nil {
+		return nil, fmt.Errorf("failed to update account principal key: %w", err)
+	}
+	if keepOld && oldPub != "" {
+		next.SigningKeys.Add(oldPub)
+	}
+	next.SigningKeys.Add(addSKs...)
+	return &next, nil
+}
+
+// signAccount signs next with signer, and refuses the result if it doesn't
+// validate.
+func signAccount(signer nkeys.KeyPair, next *jwt.AccountClaims) (string, error) {
+	token, err := next.Encode(signer)
 	if err != nil {
-		return err
+		return "", fmt.Errorf("failed to sign the reissued account: %w", err)
 	}
-	p.newKeyGen = true
-	return nil
+	// encode set the issuer: validate the account as it was signed
+	vr := jwt.CreateValidationResults()
+	next.Validate(vr)
+	if errs := vr.Errors(); len(errs) > 0 {
+		return "", fmt.Errorf("the reissued account is not valid: %w", errors.Join(errs...))
+	}
+	return token, nil
+}
+
+// warnReissuedAccount adds the warnings that follow a stored account whose
+// identity changed.
+func warnReissuedAccount(ctx ActionCtx, r *store.Report, op *jwt.OperatorClaims, ac *jwt.AccountClaims, signer nkeys.KeyPair) {
+	if op.SystemAccount == ac.Subject {
+		r.AddWarning("system account %q principal key rotated; update `resolver_preload` in nats-server.conf with the new SYS JWT", ac.Name)
+	}
+	warnIfSigningWithRootKey(ctx, r, signer, "")
 }
 
 func (p *ReIssueAccountParams) Run(ctx ActionCtx) (store.Status, error) {
 	r := store.NewDetailedReport(true)
 	s := ctx.StoreCtx().Store
 	ks := ctx.StoreCtx().KeyStore
-	defer p.oldAccKP.Wipe()
-	defer p.newAccKP.Wipe()
+	defer wipeKeys(p.oldAccKP, p.newAccKP)
 
 	oldPrincipalID := p.claim.PrincipalID()
 	oldPrincipalPub := p.claim.PrincipalPublicKey()
@@ -268,22 +343,22 @@ func (p *ReIssueAccountParams) Run(ctx ActionCtx) (store.Status, error) {
 		return nil, err
 	}
 
-	nextAC := *p.claim
-	if err := nextAC.SetPrincipal(newPub); err != nil {
-		return nil, fmt.Errorf("failed to update account principal key: %w", err)
-	}
-	if p.convertToSigningKey && oldPrincipalPub != "" {
-		nextAC.SigningKeys.Add(oldPrincipalPub)
-	}
-	outJWT, err := nextAC.Encode(p.signerKP)
+	nextAC, err := rotateAccountPrincipal(p.claim, newPub, p.convertToSigningKey)
 	if err != nil {
-		return nil, fmt.Errorf("failed to sign rotated account jwt: %w", err)
-	}
-
-	if err := p.storeNewKey(ks, r, newID); err != nil {
 		return nil, err
 	}
-	if err := p.writeOutput(ctx, r, "account JWT", outJWT); err != nil {
+	outJWT, err := signAccount(p.signerKP, nextAC)
+	if err != nil {
+		return nil, err
+	}
+
+	if _, err := ks.Store(p.newAccKP); err != nil {
+		return nil, fmt.Errorf("failed to store new account principal key: %w", err)
+	}
+	if p.newKeyGen {
+		r.AddOK("generated and stored new account principal key %q (%s)", newID, p.newAccKP.Algorithm().String())
+	}
+	if err := writeOutput(ctx, r, p.outputFile, "account JWT", outJWT); err != nil {
 		return nil, err
 	}
 
@@ -309,42 +384,23 @@ func (p *ReIssueAccountParams) Run(ctx ActionCtx) (store.Status, error) {
 		r.AddWarning("%d user(s) (%s) in account %q were signed by outgoing principal key %q and will fail authentication until re-issued; to accept them again add the outgoing principal key back as a signing key with `nsc edit account -n %s --sk %s` (or re-run with --convert-to-signing-key)",
 			len(stranded), strings.Join(stranded, ", "), nextAC.Name, oldPrincipalID, nextAC.Name, oldPrincipalPub)
 	}
-	if p.op.SystemAccount == nextAC.Subject {
-		r.AddWarning("system account %q principal key rotated; update `resolver_preload` in nats-server.conf with the new SYS JWT", nextAC.Name)
-	}
-	warnIfSigningWithRootKey(ctx, r, p.signerKP, "")
+	warnReissuedAccount(ctx, r, p.op, nextAC, p.signerKP)
 
 	return r, nil
 }
 
-func (p *ReIssueAccountParams) storeNewKey(ks store.KeyStore, r *store.Report, newID string) error {
-	if _, err := ks.Store(p.newAccKP); err != nil {
-		return fmt.Errorf("failed to store new account principal key: %w", err)
-	}
-	if p.newKeyGen {
-		r.AddOK("generated and stored new account principal key %q (%s)", newID, p.newAccKP.Algorithm().String())
-	}
-	return nil
-}
-
-// writeOutput writes token to --output-file, if there is one.
-func (p *ReIssueAccountParams) writeOutput(ctx ActionCtx, r *store.Report, what, token string) error {
-	if p.outputFile == "" {
+// writeOutput writes token to path ('--' for stdout), if there is one.
+func writeOutput(ctx ActionCtx, r *store.Report, path, what, token string) error {
+	if path == "" {
 		return nil
 	}
-	if IsStdOut(p.outputFile) {
+	if IsStdOut(path) {
 		_, err := fmt.Fprintln(ctx.CurrentCmd().OutOrStdout(), token)
 		return err
 	}
-	if expOut, err := Expand(p.outputFile); err == nil {
-		storeAccPath := ctx.StoreCtx().Store.Resolve(store.Accounts, p.claim.Name, store.JwtName(p.claim.Name))
-		if filepath.Clean(expOut) == filepath.Clean(storeAccPath) {
-			return fmt.Errorf("--output-file %q cannot overwrite the store's account JWT file", p.outputFile)
-		}
-	}
-	if err := WriteFile(p.outputFile, []byte(token+"\n")); err != nil {
+	if err := WriteFile(path, []byte(token+"\n")); err != nil {
 		return err
 	}
-	r.AddOK("wrote %s to %#q", what, AbbrevHomePaths(p.outputFile))
+	r.AddOK("wrote %s to %#q", what, AbbrevHomePaths(path))
 	return nil
 }
