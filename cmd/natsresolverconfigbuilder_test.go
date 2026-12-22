@@ -15,8 +15,8 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
-	"github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
 	"os"
 	"path/filepath"
@@ -38,9 +38,13 @@ func Test_NatsResolverServerParse(t *testing.T) {
 	data = bytes.ReplaceAll(data, []byte(`dir: './jwt'`), []byte(fmt.Sprintf(`dir: '%s'`, dir)))
 	err = os.WriteFile(serverconf, data, 0660)
 	require.NoError(t, err)
-	// test parsing
-	var opts server.Options
-	require.NoError(t, opts.ProcessConfigFile(serverconf))
-	require.NotEmpty(t, opts.SystemAccount)
-	require.NotEmpty(t, opts.TrustedOperators)
+	// the server loads it with a system account and the operator trusted
+	ts.RunServerWithConfig(t, serverconf)
+	var varz struct {
+		SystemAccount string            `json:"system_account"`
+		Operators     []json.RawMessage `json:"trusted_operators_claim"`
+	}
+	ts.getJSON(t, "/varz", &varz)
+	require.NotEmpty(t, varz.SystemAccount)
+	require.NotEmpty(t, varz.Operators)
 }
