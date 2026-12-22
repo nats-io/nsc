@@ -355,17 +355,17 @@ Requires a post-quantum operator (step 1).
   move users signed by the principal key to an account signing key first.
 
 **Managed stores.** An account owner without the operator key can't reissue
-the account directly. `reissue account` writes a rotation request instead:
+the account directly, and `reissue account` refuses to run. The owner asks the
+operator for the change with an ID change request instead:
 
 ```
-nsc reissue account -n <account> -o <account>-rotation.jwt --expires 1h
+nsc csr create-id-change-request -a <account> -o <account>-change.jwt
 ```
 
-The new key is stored locally and the account is unchanged until the operator
-applies the request in its store:
+The operator checks the request and reissues its own copy of the account:
 
 ```
-nsc reissue account -n <account> --request <account>-rotation.jwt [--convert-to-signing-key]
+nsc csr process-id-change-request --in <account>-change.jwt [--fingerprint <hex>]
 ```
 
 After this step, the account keeps its ID; the new key is its principal key,
