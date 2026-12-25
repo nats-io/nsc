@@ -14,9 +14,11 @@
 package cmd
 
 import (
+	"fmt"
+	"testing"
+
 	"github.com/nats-io/jwt/v2"
 	"github.com/stretchr/testify/require"
-	"testing"
 )
 
 func Test_DeleteMapping(t *testing.T) {
@@ -125,8 +127,9 @@ func TestDeleteMappingWithCluster(t *testing.T) {
 	_, err = ExecuteCmd(createAddMappingCmd(), []string{"--from", "q", "--to", "qq", "--weight", "100"}...)
 	require.NoError(t, err)
 
-	_, err = ExecuteCmd(createDeleteMappingCmd(), []string{"--from", "q", "--to", "qq", "--cluster", "A"}...)
+	out, err := ExecuteCmd(createDeleteMappingCmd(), []string{"--from", "q", "--to", "qq", "--cluster", "A"}...)
 	require.NoError(t, err)
+	require.Contains(t, out.Out, "deleted mapping q -> qq in cluster A")
 
 	ac, err = ts.Store.ReadAccountClaim("A")
 	require.NoError(t, err)
@@ -138,4 +141,32 @@ func TestDeleteMappingWithCluster(t *testing.T) {
 		Weight:  100,
 		Cluster: "",
 	}, m[0])
+}
+
+func TestDeleteMappingKeepsOthers(t *testing.T) {
+	ts := NewTestStore(t, "O")
+	defer ts.Done(t)
+
+	all := []jwt.Subject{"to0", "to1", "to2", "to3"}
+	for i, to := range all {
+		account := fmt.Sprintf("A%d", i)
+		ts.AddAccount(t, account)
+		for _, s := range all {
+			_, err := ExecuteCmd(createAddMappingCmd(), []string{"--account", account, "--from", "q", "--to", string(s), "--weight", "25"}...)
+			require.NoError(t, err)
+		}
+
+		_, err := ExecuteCmd(createDeleteMappingCmd(), []string{"--account", account, "--from", "q", "--to", string(to)}...)
+		require.NoError(t, err)
+
+		ac, err := ts.Store.ReadAccountClaim(account)
+		require.NoError(t, err)
+		var expected []jwt.WeightedMapping
+		for _, s := range all {
+			if s != to {
+				expected = append(expected, jwt.WeightedMapping{Subject: s, Weight: 25})
+			}
+		}
+		require.Equal(t, expected, ac.Mappings["q"])
+	}
 }
