@@ -163,9 +163,26 @@ func Migrate() (string, error) {
 	return old, nil
 }
 
+// WalkPath is filepath.Walk, except that a root that is a symlink is followed.
+// Paths passed to fn are under root, not under the directory it links to.
+func WalkPath(root string, fn filepath.WalkFunc) error {
+	target, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		// let filepath.Walk report a root that is missing or can't be read
+		target = root
+	}
+	return filepath.Walk(target, func(path string, info os.FileInfo, err error) error {
+		rel, rerr := filepath.Rel(target, path)
+		if rerr != nil {
+			return rerr
+		}
+		return fn(filepath.Join(root, rel), info, err)
+	})
+}
+
 func (k *KeyStore) AllKeys() ([]string, error) {
 	var keys []string
-	err := filepath.Walk(GetKeysDir(), func(src string, info os.FileInfo, err error) error {
+	err := WalkPath(GetKeysDir(), func(src string, info os.FileInfo, err error) error {
 		ext := filepath.Ext(src)
 		switch ext {
 		case NKeyExtension:

@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/nats-io/nsc/v2/cmd/store"
@@ -201,4 +202,30 @@ func TestUpgradeBackup(t *testing.T) {
 	defer closer.Close()
 	require.NoError(t, err)
 	require.Len(t, closer.File, 2) // .nsc and O.jwt
+}
+
+func TestUpgradeBackupSymlinkedOperator(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks")
+	}
+	tempDir := MakeTempDir(t)
+	defer os.RemoveAll(tempDir)
+	_, token, _, _, kp, _ := createOperator(t, tempDir, "O")
+	ts := NewTestStoreWithOperatorJWT(t, token)
+	defer ts.Done(t)
+	makeNonManaged(t, ts, "O", kp)
+	moved := filepath.Join(ts.Dir, "moved")
+	require.NoError(t, os.Rename(ts.Store.Dir, moved))
+	require.NoError(t, os.Symlink(moved, ts.Store.Dir))
+	backup := filepath.Join(ts.Dir, "test.zip")
+	_, err := ExecuteInteractiveCmd(rootCmd, []interface{}{true, backup, false}, "upgrade-jwt") // only works in interactive mode
+	require.NoError(t, err)
+	closer, err := zip.OpenReader(backup)
+	require.NoError(t, err)
+	defer closer.Close()
+	var names []string
+	for _, f := range closer.File {
+		names = append(names, filepath.Base(f.Name))
+	}
+	require.ElementsMatch(t, []string{".nsc", "O.jwt"}, names)
 }

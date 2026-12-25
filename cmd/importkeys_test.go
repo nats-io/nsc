@@ -17,7 +17,9 @@ import (
 	"fmt"
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
+	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -104,6 +106,30 @@ func Test_ImportKeyRecursive(t *testing.T) {
 	_, err := ExecuteCmd(createImportKeysCmd(), []string{"--dir", dir, "--recurse"}...)
 	require.NoError(t, err)
 	keys = append(keys, keys2...)
+	for _, kp := range keys {
+		pk, err := kp.PublicKey()
+		require.NoError(t, err)
+		nk, err := ts.KeyStore.GetKeyPair(pk)
+		require.NoError(t, err)
+		require.NotNil(t, nk)
+	}
+}
+
+func Test_ImportKeysSymlinkedDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks")
+	}
+	ts := NewTestStore(t, "O")
+	defer ts.Done(t)
+
+	dir := filepath.Join(ts.Dir, "external")
+	keys := storeKeys(t, dir)
+	require.True(t, len(keys) > 0)
+	link := filepath.Join(ts.Dir, "link")
+	require.NoError(t, os.Symlink(dir, link))
+
+	_, err := ExecuteCmd(createImportKeysCmd(), []string{"--dir", link}...)
+	require.NoError(t, err)
 	for _, kp := range keys {
 		pk, err := kp.PublicKey()
 		require.NoError(t, err)

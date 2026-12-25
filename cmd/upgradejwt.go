@@ -37,7 +37,7 @@ func backup(file string, dir string) error {
 	defer fp.Close()
 	w := zip.NewWriter(fp)
 	defer w.Close()
-	return filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+	return store.WalkPath(dir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}

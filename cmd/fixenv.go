@@ -447,7 +447,7 @@ func (p *FixCmd) LoadNKeys(ctx ActionCtx) (*store.Report, error) {
 			r.AddWarning("error expanding %s: %v", fp, err)
 			continue
 		}
-		err := filepath.Walk(fp, func(src string, info os.FileInfo, err error) error {
+		err := store.WalkPath(fp, func(src string, info os.FileInfo, err error) error {
 			if info == nil {
 				return nil
 			}
@@ -479,7 +479,7 @@ func (p *FixCmd) LoadOperators(ctx ActionCtx) (*store.Report, error) {
 			sr.AddWarning("error expanding %s: %v", fp, err)
 			continue
 		}
-		err := filepath.Walk(fp, func(src string, info os.FileInfo, err error) error {
+		err := store.WalkPath(fp, func(src string, info os.FileInfo, err error) error {
 			if info == nil {
 				return nil
 			}
@@ -538,7 +538,7 @@ func (p *FixCmd) LoadAccounts(ctx ActionCtx) (*store.Report, error) {
 			sr.AddWarning("error expanding %s: %v", fp, err)
 			continue
 		}
-		err := filepath.Walk(fp, func(src string, info os.FileInfo, err error) error {
+		err := store.WalkPath(fp, func(src string, info os.FileInfo, err error) error {
 			if info == nil {
 				return nil
 			}
@@ -607,7 +607,7 @@ func (p *FixCmd) LoadUsers(ctx ActionCtx) (*store.Report, error) {
 			sr.AddWarning("error expanding %s: %v", fp, err)
 			continue
 		}
-		err := filepath.Walk(fp, func(src string, info os.FileInfo, err error) error {
+		err := store.WalkPath(fp, func(src string, info os.FileInfo, err error) error {
 			if info == nil {
 				return nil
 			}
@@ -690,7 +690,7 @@ func (p *FixCmd) LoadCreds(ctx ActionCtx) (*store.Report, error) {
 			sr.AddWarning("error expanding %s: %v", fp, err)
 			continue
 		}
-		err := filepath.Walk(fp, func(src string, info os.FileInfo, err error) error {
+		err := store.WalkPath(fp, func(src string, info os.FileInfo, err error) error {
 			if info == nil {
 				return nil
 			}
