@@ -110,7 +110,7 @@ func (p *DeleteMappingParams) Run(ctx ActionCtx) (store.Status, error) {
 						p.claim.Mappings[p.from] = list[1:]
 					}
 				} else {
-					p.claim.Mappings[p.from] = append(list[0:i], list[i+i:]...)
+					p.claim.Mappings[p.from] = append(list[0:i], list[i+1:]...)
 				}
 				break
 			}
@@ -134,7 +134,7 @@ func (p *DeleteMappingParams) Run(ctx ActionCtx) (store.Status, error) {
 		}
 	} else {
 		if p.cluster != "" {
-			r.AddOK("deleted mapping %s -> %s in cluster %s", p.cluster, p.from, p.cluster)
+			r.AddOK("deleted mapping %s -> %s in cluster %s", p.from, p.to, p.cluster)
 		} else {
 			r.AddOK("deleted mapping %s -> %s", p.from, p.to)
 		}
