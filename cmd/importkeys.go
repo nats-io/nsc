@@ -95,7 +95,7 @@ func (p *ImportKeysParams) Run(ctx ActionCtx) (store.Status, error) {
 	var a []*ImportNKeyJob
 	ks := ctx.StoreCtx().KeyStore
 	ctx.CurrentCmd().SilenceUsage = true
-	err := filepath.Walk(p.Dir, func(path string, info os.FileInfo, err error) error {
+	err := store.WalkPath(p.Dir, func(path string, info os.FileInfo, err error) error {
 		if info.IsDir() && path != p.Dir && !p.Recurse {
 			return filepath.SkipDir
 		}

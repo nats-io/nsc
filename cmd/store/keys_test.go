@@ -16,6 +16,7 @@ package store
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -603,6 +604,30 @@ func TestAllKeys(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, keys, oid)
 	require.Contains(t, keys, aid)
+}
+
+func TestAllKeys_SymlinkedDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks")
+	}
+	link := filepath.Join(MakeTempDir(t), "link")
+	require.NoError(t, os.Symlink(MakeTempDir(t), link))
+	old := KeyStorePath
+	KeyStorePath = link
+	defer func() {
+		KeyStorePath = old
+	}()
+
+	ks := NewKeyStore(t.Name())
+	_, _, okp := CreateOperatorKey(t)
+	oid, err := okp.ID()
+	require.NoError(t, err)
+	_, err = ks.Store(okp)
+	require.NoError(t, err)
+
+	keys, err := ks.AllKeys()
+	require.NoError(t, err)
+	require.Equal(t, []string{oid}, keys)
 }
 
 func CreateCurveKey(t *testing.T) (seed []byte, pub string, kp nkeys.KeyPair) {

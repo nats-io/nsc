@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -451,4 +452,62 @@ func Test_FixDuplicateUser(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.ReadUserClaim("A", "u")
 	require.NoError(t, err)
+}
+
+func Test_FixSymlinkedIn(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks")
+	}
+	ts := NewEmptyStore(t)
+	defer ts.Done(t)
+
+	in := filepath.Join(ts.Dir, "in")
+	require.NoError(t, MaybeMakeDir(in))
+	osk, opk, okp := CreateOperatorKey(t)
+	require.NoError(t, WriteFile(filepath.Join(in, "o.nk"), osk))
+	oc := jwt.NewOperatorClaims(opk)
+	oc.Name = "O"
+	otok, err := oc.Encode(okp)
+	require.NoError(t, err)
+	require.NoError(t, WriteFile(filepath.Join(in, "o.jwt"), []byte(otok)))
+
+	_, apk, akp := CreateAccountKey(t)
+	ac := jwt.NewAccountClaims(apk)
+	ac.Name = "A"
+	atok, err := ac.Encode(okp)
+	require.NoError(t, err)
+	require.NoError(t, WriteFile(filepath.Join(in, "a.jwt"), []byte(atok)))
+
+	usk, upk, _ := CreateUserKey(t)
+	uc := jwt.NewUserClaims(upk)
+	uc.Name = "U"
+	utok, err := uc.Encode(akp)
+	require.NoError(t, err)
+	creds, err := jwt.FormatUserConfig(utok, usk)
+	require.NoError(t, err)
+	require.NoError(t, WriteFile(filepath.Join(in, "u.creds"), creds))
+
+	_, upk2, _ := CreateUserKey(t)
+	uc2 := jwt.NewUserClaims(upk2)
+	uc2.Name = "U2"
+	u2tok, err := uc2.Encode(akp)
+	require.NoError(t, err)
+	require.NoError(t, WriteFile(filepath.Join(in, "u2.jwt"), []byte(u2tok)))
+
+	link := filepath.Join(ts.Dir, "link")
+	require.NoError(t, os.Symlink(in, link))
+	ofp := filepath.Join(ts.Dir, "out")
+	_, err = ExecuteCmd(createFixCmd(), []string{"--creds", "--in", link, "--out", ofp}...)
+	require.NoError(t, err)
+
+	s, err := store.LoadStore(filepath.Join(ofp, "operators", "O"))
+	require.NoError(t, err)
+	uuc, err := s.ReadUserClaim("A", "U")
+	require.NoError(t, err)
+	require.Equal(t, store.CanonicalKeyID(upk), uuc.Subject)
+	uuc2, err := s.ReadUserClaim("A", "U2")
+	require.NoError(t, err)
+	require.Equal(t, store.CanonicalKeyID(upk2), uuc2.Subject)
+	opkID := store.CanonicalKeyID(opk)
+	require.FileExists(t, filepath.Join(ofp, "keys", "keys", opkID[:1], opkID[1:3], fmt.Sprintf("%s.nk", opkID)))
 }
